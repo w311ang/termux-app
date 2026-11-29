@@ -21,9 +21,7 @@ import com.termuj.R;
 import com.termuj.shared.logger.Logger;
 import com.termuj.shared.settings.preferences.TermuxAppSharedPreferences;
 
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
-import java.util.Map;
 import java.util.Set;
 
 /**
@@ -63,6 +61,8 @@ public final class VpnKillSwitch {
 
     /** Only accessed from the callback handler thread. */
     private Network mCurrentDefault;
+    /** VPN app of mCurrentDefault ("" if unknown), null if mCurrentDefault is not a VPN. */
+    private String mCurrentDefaultVpnPackage;
     private boolean mCurrentDefaultIsTrustedVpn;
 
     private VpnKillSwitch(Context context, ConnectivityManager connectivityManager) {
@@ -213,34 +213,31 @@ public final class VpnKillSwitch {
      * "VPN:<package of the VPN app>" itself (the VPN app can't change it), and it is not redacted.
      */
     @Nullable
-    @SuppressWarnings("deprecation")
     private static String getVpnPackage(ConnectivityManager cm, @Nullable Network network) {
         if (network == null) return null;
         NetworkCapabilities caps = cm.getNetworkCapabilities(network);
         if (caps == null || !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return null;
-        NetworkInfo info = cm.getNetworkInfo(network);
-        String extra = info == null ? null : info.getExtraInfo();
-        synchronized (sVpnPackageCache) {
-            if (extra != null && extra.startsWith(VPN_EXTRA_INFO_PREFIX)) {
-                String vpnPackage = extra.substring(VPN_EXTRA_INFO_PREFIX.length());
-                sVpnPackageCache.put(network, vpnPackage);
-                return vpnPackage;
-            }
-            // While the app's uid is blocked (e.g. a freezer firewall chain, data saver), the
-            // NetworkInfo is returned as BLOCKED with the extra info cleared. The app owning a
-            // given VPN network never changes, so reuse what was seen for it before.
-            String cached = sVpnPackageCache.get(network);
-            return cached != null ? cached : "";
-        }
+        return readVpnPackage(cm, network);
     }
 
-    /** VPN app package per VPN network, see {@link #getVpnPackage}. Bounded, least recently used out. */
-    private static final Map<Network, String> sVpnPackageCache = new LinkedHashMap<Network, String>(16, 0.75f, true) {
-        @Override
-        protected boolean removeEldestEntry(Map.Entry<Network, String> eldest) {
-            return size() > 16;
-        }
-    };
+    /**
+     * Package of the VPN app of a network already known to be a VPN, "" if unavailable. One binder
+     * call. The VPN app is fixed when the VPN network is created (Vpn#agentConnect:
+     * {@code NetworkAgentConfig.setLegacyExtraInfo("VPN:" + mPackage)}), and switching the VPN app
+     * disconnects the old network first.
+     *
+     * While the app's uid is blocked (e.g. a freezer firewall chain, data saver),
+     * ConnectivityService#filterNetworkInfo returns the NetworkInfo as BLOCKED with the extra info
+     * cleared, so "" is returned then.
+     */
+    @SuppressWarnings("deprecation")
+    private static String readVpnPackage(ConnectivityManager cm, Network network) {
+        NetworkInfo info = cm.getNetworkInfo(network);
+        String extra = info == null ? null : info.getExtraInfo();
+        if (extra != null && extra.startsWith(VPN_EXTRA_INFO_PREFIX))
+            return extra.substring(VPN_EXTRA_INFO_PREFIX.length());
+        return "";
+    }
 
     /**
      * Whether a VPN of vpnPackage (see {@link #getVpnPackage}) is trusted: any VPN while the trusted
@@ -292,6 +289,7 @@ public final class VpnKillSwitch {
                 if (!network.equals(mCurrentDefault)) return;
                 boolean wasTrustedVpn = mCurrentDefaultIsTrustedVpn;
                 mCurrentDefault = null;
+                mCurrentDefaultVpnPackage = null;
                 mCurrentDefaultIsTrustedVpn = false;
                 if (wasTrustedVpn) onVpnDisconnected("trusted VPN default network lost");
             }
@@ -323,11 +321,23 @@ public final class VpnKillSwitch {
 
     private void onDefaultNetworkCapabilities(Network network, NetworkCapabilities caps) {
         if (caps == null) return;
-        String vpnPackage = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
-            ? getVpnPackage(mConnectivityManager, network) : null;
+        // Not a VPN: no binder call at all before a possible kill.
+        String vpnPackage = null;
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+            // The callback's capabilities already say it's a VPN; only the app needs a lookup.
+            vpnPackage = readVpnPackage(mConnectivityManager, network);
+            // Unreadable while the uid is blocked: if this very network has stayed the default since
+            // its app was read, reuse it. (Comparing against the current default only, rather than
+            // caching per Network, because netIds are reused after a network is destroyed, and a
+            // destroyed default always shows up as a default change first.)
+            if (vpnPackage.isEmpty() && network.equals(mCurrentDefault)
+                && mCurrentDefaultVpnPackage != null && !mCurrentDefaultVpnPackage.isEmpty())
+                vpnPackage = mCurrentDefaultVpnPackage;
+        }
         boolean isTrustedVpn = isTrustedVpnPackage(mContext, vpnPackage);
         boolean wasTrustedVpn = mCurrentDefaultIsTrustedVpn;
         mCurrentDefault = network;
+        mCurrentDefaultVpnPackage = vpnPackage;
         mCurrentDefaultIsTrustedVpn = isTrustedVpn;
         if (wasTrustedVpn && !isTrustedVpn) {
             onVpnDisconnected(vpnPackage == null ? "default network no longer goes through a VPN"
