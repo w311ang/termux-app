@@ -61,8 +61,6 @@ public final class VpnKillSwitch {
 
     /** Only accessed from the callback handler thread. */
     private Network mCurrentDefault;
-    /** VPN app of mCurrentDefault ("" if unknown), null if mCurrentDefault is not a VPN. */
-    private String mCurrentDefaultVpnPackage;
     private boolean mCurrentDefaultIsTrustedVpn;
 
     private VpnKillSwitch(Context context, ConnectivityManager connectivityManager) {
@@ -217,7 +215,8 @@ public final class VpnKillSwitch {
         if (network == null) return null;
         NetworkCapabilities caps = cm.getNetworkCapabilities(network);
         if (caps == null || !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return null;
-        return readVpnPackage(cm, network);
+        String vpnPackage = readVpnPackage(cm, network);
+        return VPN_PACKAGE_BLOCKED.equals(vpnPackage) ? "" : vpnPackage;
     }
 
     /**
@@ -228,7 +227,7 @@ public final class VpnKillSwitch {
      *
      * While the app's uid is blocked (e.g. a freezer firewall chain, data saver),
      * ConnectivityService#filterNetworkInfo returns the NetworkInfo as BLOCKED with the extra info
-     * cleared, so "" is returned then.
+     * cleared: {@link #VPN_PACKAGE_BLOCKED} is returned then.
      */
     @SuppressWarnings("deprecation")
     private static String readVpnPackage(ConnectivityManager cm, Network network) {
@@ -236,8 +235,13 @@ public final class VpnKillSwitch {
         String extra = info == null ? null : info.getExtraInfo();
         if (extra != null && extra.startsWith(VPN_EXTRA_INFO_PREFIX))
             return extra.substring(VPN_EXTRA_INFO_PREFIX.length());
+        if (info != null && info.getDetailedState() == NetworkInfo.DetailedState.BLOCKED)
+            return VPN_PACKAGE_BLOCKED;
         return "";
     }
+
+    /** Returned by {@link #readVpnPackage} while the app's uid is blocked; never a real package. */
+    private static final String VPN_PACKAGE_BLOCKED = "\0blocked";
 
     /**
      * Whether a VPN of vpnPackage (see {@link #getVpnPackage}) is trusted: any VPN while the trusted
@@ -285,11 +289,17 @@ public final class VpnKillSwitch {
             }
 
             @Override
+            public void onBlockedStatusChanged(@NonNull Network network, boolean blocked) {
+                // A decision deferred while blocked (VPN app unreadable) is made once unblocked.
+                if (!blocked && network.equals(mCurrentDefault))
+                    onDefaultNetworkCapabilities(network, mConnectivityManager.getNetworkCapabilities(network));
+            }
+
+            @Override
             public void onLost(@NonNull Network network) {
                 if (!network.equals(mCurrentDefault)) return;
                 boolean wasTrustedVpn = mCurrentDefaultIsTrustedVpn;
                 mCurrentDefault = null;
-                mCurrentDefaultVpnPackage = null;
                 mCurrentDefaultIsTrustedVpn = false;
                 if (wasTrustedVpn) onVpnDisconnected("trusted VPN default network lost");
             }
@@ -311,6 +321,11 @@ public final class VpnKillSwitch {
                 }
 
                 @Override
+                public void onBlockedStatusChanged(@NonNull Network network, boolean blocked) {
+                    handler.post(() -> callback.onBlockedStatusChanged(network, blocked));
+                }
+
+                @Override
                 public void onLost(@NonNull Network network) {
                     handler.post(() -> callback.onLost(network));
                 }
@@ -326,18 +341,19 @@ public final class VpnKillSwitch {
         if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
             // The callback's capabilities already say it's a VPN; only the app needs a lookup.
             vpnPackage = readVpnPackage(mConnectivityManager, network);
-            // Unreadable while the uid is blocked: if this very network has stayed the default since
-            // its app was read, reuse it. (Comparing against the current default only, rather than
-            // caching per Network, because netIds are reused after a network is destroyed, and a
-            // destroyed default always shows up as a default change first.)
-            if (vpnPackage.isEmpty() && network.equals(mCurrentDefault)
-                && mCurrentDefaultVpnPackage != null && !mCurrentDefaultVpnPackage.isEmpty())
-                vpnPackage = mCurrentDefaultVpnPackage;
+            if (VPN_PACKAGE_BLOCKED.equals(vpnPackage)) {
+                // The VPN app can't be read because the app's uid is blocked, and while it is
+                // blocked its traffic is dropped anyway, so nothing can leak. Keep the previous
+                // decision (no kill, nothing remembered from an older network) and decide in
+                // onBlockedStatusChanged() once unblocked, with a fresh read.
+                Logger.logInfo(LOG_TAG, "Default VPN network changed while blocked, deciding once unblocked");
+                mCurrentDefault = network;
+                return;
+            }
         }
         boolean isTrustedVpn = isTrustedVpnPackage(mContext, vpnPackage);
         boolean wasTrustedVpn = mCurrentDefaultIsTrustedVpn;
         mCurrentDefault = network;
-        mCurrentDefaultVpnPackage = vpnPackage;
         mCurrentDefaultIsTrustedVpn = isTrustedVpn;
         if (wasTrustedVpn && !isTrustedVpn) {
             onVpnDisconnected(vpnPackage == null ? "default network no longer goes through a VPN"
