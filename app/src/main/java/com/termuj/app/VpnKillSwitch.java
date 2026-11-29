@@ -21,11 +21,6 @@ import com.termuj.R;
 import com.termuj.shared.logger.Logger;
 import com.termuj.shared.settings.preferences.TermuxAppSharedPreferences;
 
-import java.io.BufferedReader;
-import java.io.File;
-import java.io.FileReader;
-import java.io.IOException;
-import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.Set;
 
@@ -359,7 +354,7 @@ public final class VpnKillSwitch {
     public static void killIfNetworkChangedSince(long generation) {
         if (sNetworkGeneration == generation) return;
         VpnKillSwitch killSwitch = sInstance;
-        if (killSwitch != null) killSwitch.killAll("default network changed while starting a process");
+        if (killSwitch != null) killSwitch.killAll("default network changed while starting a process", true);
     }
 
     /**
@@ -369,7 +364,7 @@ public final class VpnKillSwitch {
     public static void killAllProcesses(@NonNull String reason) {
         VpnKillSwitch killSwitch = sInstance;
         if (killSwitch == null) return;
-        killSwitch.mHandler.post(() -> killSwitch.killAll(reason));
+        killSwitch.mHandler.post(() -> killSwitch.killAll(reason, true));
     }
 
 
@@ -408,7 +403,7 @@ public final class VpnKillSwitch {
                 if (!network.equals(mCurrentDefault)) return;
                 mCurrentDefault = null;
                 sNetworkGeneration++;
-                killAll("default network lost");
+                killAll("default network lost", true);
             }
         };
 
@@ -436,97 +431,40 @@ public final class VpnKillSwitch {
         Logger.logDebug(LOG_TAG, "Registered default network callback");
     }
 
-    /** Root of procfs; overridable for tests. */
-    static String sProcRoot = "/proc";
-
-    /**
-     * Pids of other processes of the app's uid that are dying: zombie/dead, or with SIGKILL pending.
-     * Apps only see their own uid's processes in /proc (hidepid), the uid is checked anyway.
-     */
-    private static Set<Integer> listDyingOwnProcesses() {
-        Set<Integer> dying = new HashSet<>();
-        String[] names = new File(sProcRoot).list();
-        if (names == null) return dying;
-        int myPid = Process.myPid();
-        String myUid = String.valueOf(Process.myUid());
-        for (String name : names) {
-            if (name.isEmpty() || !Character.isDigit(name.charAt(0))) continue;
-            int pid;
-            try {
-                pid = Integer.parseInt(name);
-            } catch (NumberFormatException e) {
-                continue;
-            }
-            if (pid == myPid) continue;
-
-            String state = null, uid = null;
-            long pending = 0;
-            try (BufferedReader reader = new BufferedReader(new FileReader(sProcRoot + "/" + name + "/status"))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    if (line.startsWith("State:")) {
-                        state = line.substring(6).trim();
-                    } else if (line.startsWith("Uid:")) {
-                        String[] fields = line.substring(4).trim().split("\\s+");
-                        if (fields.length > 0) uid = fields[0];
-                    } else if (line.startsWith("SigPnd:") || line.startsWith("ShdPnd:")) {
-                        pending |= Long.parseLong(line.substring(7).trim(), 16);
-                    }
-                }
-            } catch (IOException | RuntimeException e) {
-                continue; // gone meanwhile
-            }
-            if (!myUid.equals(uid) || state == null || state.isEmpty()) continue;
-            char c = state.charAt(0);
-            boolean sigkillPending = (pending & (1L << (OsConstants.SIGKILL - 1))) != 0;
-            if (c == 'Z' || c == 'X' || sigkillPending) dying.add(pid);
-        }
-        return dying;
-    }
-
     private void onDefaultNetwork(Network network) {
         if (network.equals(mCurrentDefault)) return;
+        // No previous default: this is the second half of a loss that already killed and notified
+        // (onLost is followed by onAvailable of the new default), or the first callback after
+        // start. Kill again anyway, but count it as the same change for the notices.
+        boolean notify = mCurrentDefault != null;
         mCurrentDefault = network;
         sNetworkGeneration++;
-        killAll("default network changed");
+        killAll("default network changed", notify);
     }
 
-    /** Processes found dying after the previous kill, so a repeated kill doesn't report them again. */
-    private Set<Integer> mLastKilledPids = new HashSet<>();
-
-    private synchronized void killAll(String reason) {
+    /**
+     * Kill all other processes of the app uid. notify: show the toast and, without the kernel
+     * "require VPN" lock, the possible-leak warning. Whether anything was actually killed can't be
+     * told (see below), so callers pass false for the second kill of one network change.
+     */
+    private synchronized void killAll(String reason, boolean notify) {
         if (!isKillSwitchEnabled(mContext)) {
             Logger.logInfo(LOG_TAG, reason + ", kill switch is turned off");
             return;
         }
 
         // kill(-1, sig) signals every process the caller is allowed to signal, except init and the
-        // caller itself: for an app, exactly the other processes of its own uid. Kill first, before
-        // anything else, so nothing delays it.
-        //
-        // Its result can't tell whether anything was killed: it counts the processes of other uids
-        // it isn't allowed to signal too, so it succeeds (never ESRCH) whenever any process exists.
+        // caller itself: for an app, exactly the other processes of its own uid. Its result can't
+        // tell whether anything was killed: it counts the processes of other uids it isn't allowed
+        // to signal too, so it succeeds (never ESRCH) whenever any process exists.
         try {
             Os.kill(-1, OsConstants.SIGKILL);
         } catch (ErrnoException e) {
             Logger.logStackTraceWithMessage(LOG_TAG, "kill(-1, SIGKILL) failed", e);
         }
 
-        // Only then find out whether this kill actually hit something: processes of the app uid
-        // that are now dying, minus those already reported by the previous kill (a default network
-        // change usually brings two callbacks, e.g. lost + available, milliseconds apart, and the
-        // first kill's processes may still be zombies). A process already reaped before this scan
-        // is missed, which only skips the notices below, never the kill.
-        Set<Integer> dying = listDyingOwnProcesses();
-        Set<Integer> killedNow = new HashSet<>(dying);
-        killedNow.removeAll(mLastKilledPids);
-        mLastKilledPids = dying;
-        if (killedNow.isEmpty()) {
-            Logger.logDebug(LOG_TAG, reason + ", no process was killed");
-            return;
-        }
-
-        Logger.logInfo(LOG_TAG, reason + ", killed " + killedNow.size() + " app processes");
+        Logger.logInfo(LOG_TAG, reason + ", killed all app processes");
+        if (!notify) return;
         Logger.showToast(mContext, mContext.getString(R.string.msg_vpn_kill_switch_triggered), true);
 
         // Without the kernel "require VPN" lock, traffic could have left directly in the window
