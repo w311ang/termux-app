@@ -26,6 +26,12 @@
             app:summaryOn="@string/termux_kill_processes_on_vpn_disconnect_on"
             app:title="@string/termux_kill_processes_on_vpn_disconnect_title" />
 
+        <MultiSelectListPreference
+            app:key="trusted_vpn_packages"
+            app:dependency="kill_processes_on_vpn_disconnect"
+            app:title="@string/termux_trusted_vpn_packages_title"
+            app:dialogTitle="@string/termux_trusted_vpn_packages_title" />
+
     </PreferenceCategory>
 
 </PreferenceScreen>

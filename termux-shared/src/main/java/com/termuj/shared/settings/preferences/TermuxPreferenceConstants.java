@@ -129,6 +129,13 @@ public final class TermuxPreferenceConstants {
 
 
         /**
+         * Defines the key for the set of packages of VPN apps whose VPN is trusted by the VPN kill
+         * switch. An empty set means any VPN app is trusted.
+         */
+        public static final String KEY_TRUSTED_VPN_PACKAGES = "trusted_vpn_packages";
+
+
+        /**
          * Defines the key for font size of termux terminal view.
          */
         public static final String KEY_FONTSIZE = "fontsize";

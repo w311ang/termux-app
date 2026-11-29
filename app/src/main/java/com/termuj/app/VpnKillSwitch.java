@@ -4,6 +4,7 @@ import android.content.Context;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
+import android.net.NetworkInfo;
 import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -14,6 +15,7 @@ import android.system.Os;
 import android.system.OsConstants;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import com.termuj.R;
 import com.termuj.shared.logger.Logger;
@@ -32,6 +34,10 @@ import java.util.Set;
  * {@link TermuxService} refuse to start any new session or command, so with no VPN at app start
  * not even the shell is started.
  *
+ * "VPN" here always means a VPN of a trusted VPN app ({@link TermuxAppSharedPreferences#getTrustedVpnPackages()},
+ * any VPN app while the list is empty): an untrusted VPN is handled exactly like no VPN, and switching
+ * from a trusted to an untrusted VPN counts as the VPN disconnecting.
+ *
  * The {@link TermuxAppSharedPreferences#shouldKillProcessesOnVpnDisconnect()} setting is read at
  * the moment of the transition, so toggling it takes effect immediately.
  *
@@ -44,13 +50,18 @@ public final class VpnKillSwitch {
     private static final String LOG_TAG = "VpnKillSwitch";
 
     private static boolean sStarted;
+    private static volatile VpnKillSwitch sInstance;
+
+    /** Prefix ConnectivityService puts before the VPN app package in the VPN's legacy NetworkInfo extra info. */
+    private static final String VPN_EXTRA_INFO_PREFIX = "VPN:";
 
     private final Context mContext;
     private final ConnectivityManager mConnectivityManager;
+    private Handler mHandler;
 
     /** Only accessed from the callback handler thread. */
     private Network mCurrentDefault;
-    private boolean mCurrentDefaultIsVpn;
+    private boolean mCurrentDefaultIsTrustedVpn;
 
     private VpnKillSwitch(Context context, ConnectivityManager connectivityManager) {
         mContext = context.getApplicationContext();
@@ -67,7 +78,9 @@ public final class VpnKillSwitch {
         }
 
         try {
-            new VpnKillSwitch(context, cm).register();
+            VpnKillSwitch killSwitch = new VpnKillSwitch(context, cm);
+            killSwitch.register();
+            sInstance = killSwitch;
             sStarted = true;
         } catch (RuntimeException e) {
             Logger.logStackTraceWithMessage(LOG_TAG, "Failed to register default network callback", e);
@@ -160,22 +173,80 @@ public final class VpnKillSwitch {
 
     /**
      * Whether starting a new process (terminal session, background task, plugin command) must be
-     * refused: the kill switch is enabled and the app's default network does not go through a VPN.
+     * refused: the kill switch is enabled and the app's default network does not go through a VPN
+     * of a trusted VPN app.
      */
     public static boolean shouldBlockExecution(@NonNull Context context) {
         TermuxAppSharedPreferences preferences = TermuxAppSharedPreferences.build(context);
         if (preferences == null || !preferences.shouldKillProcessesOnVpnDisconnect()) return false;
-        return !isVpnActive(context);
+        return !isTrustedVpnActive(context);
     }
 
-    /** Whether the default network of the app's uid currently goes through a VPN. */
+    /** Whether the default network of the app's uid currently goes through a VPN (trusted or not). */
     public static boolean isVpnActive(@NonNull Context context) {
+        return getActiveVpnPackage(context) != null;
+    }
+
+    /** Whether the default network of the app's uid currently goes through a VPN of a trusted app. */
+    public static boolean isTrustedVpnActive(@NonNull Context context) {
+        return isTrustedVpnPackage(context, getActiveVpnPackage(context));
+    }
+
+    /**
+     * Package of the VPN app providing the app's default network, "" if it's a VPN of unknown
+     * origin, or {@code null} if the default network is not a VPN.
+     */
+    @Nullable
+    public static String getActiveVpnPackage(@NonNull Context context) {
         ConnectivityManager cm = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
-        if (cm == null) return false;
-        Network network = cm.getActiveNetwork();
-        if (network == null) return false;
+        if (cm == null) return null;
+        return getVpnPackage(cm, cm.getActiveNetwork());
+    }
+
+    /**
+     * Package of the VPN app providing network ("" if unknown), or {@code null} if it's not a VPN.
+     *
+     * NetworkCapabilities#getOwnerUid() and the VpnTransportInfo session are redacted for other apps,
+     * but ConnectivityService sets the legacy NetworkInfo extra info of a VPN network to
+     * "VPN:<package of the VPN app>" itself (the VPN app can't change it), and it is not redacted.
+     */
+    @Nullable
+    @SuppressWarnings("deprecation")
+    private static String getVpnPackage(ConnectivityManager cm, @Nullable Network network) {
+        if (network == null) return null;
         NetworkCapabilities caps = cm.getNetworkCapabilities(network);
-        return caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
+        if (caps == null || !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return null;
+        NetworkInfo info = cm.getNetworkInfo(network);
+        String extra = info == null ? null : info.getExtraInfo();
+        if (extra != null && extra.startsWith(VPN_EXTRA_INFO_PREFIX))
+            return extra.substring(VPN_EXTRA_INFO_PREFIX.length());
+        return "";
+    }
+
+    /**
+     * Whether a VPN of vpnPackage (see {@link #getVpnPackage}) is trusted: any VPN while the trusted
+     * list is empty, otherwise only VPNs of listed packages (never a VPN of unknown origin).
+     */
+    private static boolean isTrustedVpnPackage(Context context, @Nullable String vpnPackage) {
+        if (vpnPackage == null) return false;
+        TermuxAppSharedPreferences preferences = TermuxAppSharedPreferences.build(context);
+        Set<String> trusted = preferences == null ? null : preferences.getTrustedVpnPackages();
+        if (trusted == null || trusted.isEmpty()) return true;
+        return !vpnPackage.isEmpty() && trusted.contains(vpnPackage);
+    }
+
+    /**
+     * Called after the trusted VPN apps setting changed: re-evaluate the current default network,
+     * so dropping the trust of the VPN in use is handled like that VPN disconnecting.
+     */
+    public static void onTrustedVpnPackagesChanged() {
+        VpnKillSwitch killSwitch = sInstance;
+        if (killSwitch == null) return;
+        killSwitch.mHandler.post(() -> {
+            if (killSwitch.mCurrentDefault == null) return;
+            killSwitch.onDefaultNetworkCapabilities(killSwitch.mCurrentDefault,
+                killSwitch.mConnectivityManager.getNetworkCapabilities(killSwitch.mCurrentDefault));
+        });
     }
 
     private void register() {
@@ -183,6 +254,7 @@ public final class VpnKillSwitch {
         HandlerThread thread = new HandlerThread("VpnKillSwitch");
         thread.start();
         Handler handler = new Handler(thread.getLooper());
+        mHandler = handler;
 
         ConnectivityManager.NetworkCallback callback = new ConnectivityManager.NetworkCallback() {
             @Override
@@ -199,10 +271,10 @@ public final class VpnKillSwitch {
             @Override
             public void onLost(@NonNull Network network) {
                 if (!network.equals(mCurrentDefault)) return;
-                boolean wasVpn = mCurrentDefaultIsVpn;
+                boolean wasTrustedVpn = mCurrentDefaultIsTrustedVpn;
                 mCurrentDefault = null;
-                mCurrentDefaultIsVpn = false;
-                if (wasVpn) onVpnDisconnected("VPN default network lost");
+                mCurrentDefaultIsTrustedVpn = false;
+                if (wasTrustedVpn) onVpnDisconnected("trusted VPN default network lost");
             }
         };
 
@@ -232,11 +304,16 @@ public final class VpnKillSwitch {
 
     private void onDefaultNetworkCapabilities(Network network, NetworkCapabilities caps) {
         if (caps == null) return;
-        boolean isVpn = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
-        boolean wasVpn = mCurrentDefaultIsVpn;
+        String vpnPackage = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+            ? getVpnPackage(mConnectivityManager, network) : null;
+        boolean isTrustedVpn = isTrustedVpnPackage(mContext, vpnPackage);
+        boolean wasTrustedVpn = mCurrentDefaultIsTrustedVpn;
         mCurrentDefault = network;
-        mCurrentDefaultIsVpn = isVpn;
-        if (wasVpn && !isVpn) onVpnDisconnected("default network no longer goes through a VPN");
+        mCurrentDefaultIsTrustedVpn = isTrustedVpn;
+        if (wasTrustedVpn && !isTrustedVpn) {
+            onVpnDisconnected(vpnPackage == null ? "default network no longer goes through a VPN"
+                : "default network now goes through untrusted VPN \"" + vpnPackage + "\"");
+        }
     }
 
     private void onVpnDisconnected(String reason) {

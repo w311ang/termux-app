@@ -191,7 +191,20 @@
                 processes when the VPN disconnects, and refuse to start any shell or command while no VPN
                 is connected, to avoid leaking connections outside the VPN. (Default)</string>
             <string name="msg_vpn_kill_switch_triggered">VPN disconnected: all &TERMUX_APP_NAME; processes were killed</string>
-            <string name="msg_vpn_kill_switch_blocked_execution">VPN is not connected: refusing to start &TERMUX_APP_NAME; processes</string>
+            <string name="msg_vpn_kill_switch_blocked_execution">No trusted VPN is connected: refusing to start &TERMUX_APP_NAME; processes</string>
+
+            <!-- Trusted VPN apps -->
+            <string name="termux_trusted_vpn_packages_title">Trusted VPN Apps</string>
+            <string name="termux_trusted_vpn_packages_summary_any">Any VPN app is trusted. Select apps to only
+                accept a VPN provided by one of them.</string>
+            <string name="termux_trusted_vpn_packages_summary_selected">Only a VPN from these apps counts as
+                connected: %1$s</string>
+            <string name="termux_trusted_vpn_packages_not_installed">(not installed)</string>
+            <string name="title_vpn_untrusted">Untrusted VPN</string>
+            <string name="msg_vpn_untrusted">The connected VPN is provided by %1$s, which is not in the trusted
+                VPN apps list, so no shell was started. Connect a trusted VPN and retry, or change the list
+                in Settings.</string>
+            <string name="msg_vpn_unknown_app">an unknown app</string>
             <string name="title_vpn_not_connected">VPN Not Connected</string>
             <string name="msg_vpn_not_connected">\"Kill Processes On VPN Disconnect\" is enabled and no VPN is
                 connected, so no shell was started. Connect the VPN and retry, or turn the setting off.</string>

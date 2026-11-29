@@ -369,9 +369,16 @@ public class TermuxTerminalSessionClient extends TermuxTerminalSessionClientBase
      */
     private void showVpnNotConnectedDialog(TermuxService service, boolean isFailSafe, String sessionName) {
         boolean noSessions = service.isTermuxSessionsEmpty();
+
+        // A VPN is up but not from a trusted VPN app: say which app it is.
+        String vpnPackage = VpnKillSwitch.getActiveVpnPackage(mActivity);
+        CharSequence title = mActivity.getString(vpnPackage == null ? R.string.title_vpn_not_connected : R.string.title_vpn_untrusted);
+        CharSequence message = vpnPackage == null ? mActivity.getString(R.string.msg_vpn_not_connected)
+            : mActivity.getString(R.string.msg_vpn_untrusted, getAppLabel(vpnPackage));
+
         new AlertDialog.Builder(mActivity)
-            .setTitle(R.string.title_vpn_not_connected)
-            .setMessage(R.string.msg_vpn_not_connected)
+            .setTitle(title)
+            .setMessage(message)
             .setCancelable(!noSessions)
             .setPositiveButton(R.string.action_vpn_retry, (dialog, which) -> addNewSession(isFailSafe, sessionName))
             .setNeutralButton(R.string.action_vpn_open_settings, (dialog, which) -> {
@@ -382,6 +389,18 @@ public class TermuxTerminalSessionClient extends TermuxTerminalSessionClientBase
                 if (noSessions) mActivity.finishActivityIfNotFinishing();
             })
             .show();
+    }
+
+    /** "Label (package)" of a VPN app, or a placeholder if the VPN's app is unknown. */
+    private String getAppLabel(String packageName) {
+        if (packageName == null || packageName.isEmpty())
+            return mActivity.getString(R.string.msg_vpn_unknown_app);
+        try {
+            PackageManager pm = mActivity.getPackageManager();
+            return pm.getApplicationLabel(pm.getApplicationInfo(packageName, 0)) + " (" + packageName + ")";
+        } catch (PackageManager.NameNotFoundException e) {
+            return packageName;
+        }
     }
 
     /**

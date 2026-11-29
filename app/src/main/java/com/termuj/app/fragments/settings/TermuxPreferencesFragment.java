@@ -1,15 +1,30 @@
 package com.termuj.app.fragments.settings;
 
+import android.Manifest;
 import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
+import android.net.VpnService;
 import android.os.Bundle;
+import android.text.TextUtils;
 
 import androidx.annotation.Keep;
+import androidx.preference.MultiSelectListPreference;
 import androidx.preference.PreferenceDataStore;
 import androidx.preference.PreferenceFragmentCompat;
 import androidx.preference.PreferenceManager;
 
 import com.termuj.R;
+import com.termuj.app.VpnKillSwitch;
 import com.termuj.shared.settings.preferences.TermuxAppSharedPreferences;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
 
 @Keep
 public class TermuxPreferencesFragment extends PreferenceFragmentCompat {
@@ -23,6 +38,53 @@ public class TermuxPreferencesFragment extends PreferenceFragmentCompat {
         preferenceManager.setPreferenceDataStore(TermuxPreferencesDataStore.getInstance(context));
 
         setPreferencesFromResource(R.xml.termux_preferences, rootKey);
+
+        setupTrustedVpnPackages(context);
+    }
+
+    /** Offer every installed VPN app, plus trusted packages that are no longer installed. */
+    private void setupTrustedVpnPackages(Context context) {
+        MultiSelectListPreference preference = findPreference("trusted_vpn_packages");
+        if (preference == null) return;
+
+        PackageManager pm = context.getPackageManager();
+        Map<String, String> labels = new TreeMap<>();
+        for (ResolveInfo info : pm.queryIntentServices(new Intent(VpnService.SERVICE_INTERFACE), 0)) {
+            if (info.serviceInfo == null) continue;
+            if (!Manifest.permission.BIND_VPN_SERVICE.equals(info.serviceInfo.permission)) continue;
+            String packageName = info.serviceInfo.packageName;
+            if (!labels.containsKey(packageName))
+                labels.put(packageName, info.serviceInfo.applicationInfo.loadLabel(pm) + "\n" + packageName);
+        }
+
+        TermuxAppSharedPreferences preferences = TermuxAppSharedPreferences.build(context, true);
+        if (preferences != null) {
+            for (String packageName : preferences.getTrustedVpnPackages())
+                if (!labels.containsKey(packageName))
+                    labels.put(packageName, packageName + "\n" + context.getString(R.string.termux_trusted_vpn_packages_not_installed));
+        }
+
+        // Sort by label for display
+        List<Map.Entry<String, String>> entries = new ArrayList<>(labels.entrySet());
+        Collections.sort(entries, (a, b) -> a.getValue().compareToIgnoreCase(b.getValue()));
+        CharSequence[] names = new CharSequence[entries.size()];
+        CharSequence[] values = new CharSequence[entries.size()];
+        for (int i = 0; i < entries.size(); i++) {
+            names[i] = entries.get(i).getValue();
+            values[i] = entries.get(i).getKey();
+        }
+        preference.setEntries(names);
+        preference.setEntryValues(values);
+
+        preference.setSummaryProvider(p -> {
+            Set<String> selected = ((MultiSelectListPreference) p).getValues();
+            if (selected == null || selected.isEmpty())
+                return context.getString(R.string.termux_trusted_vpn_packages_summary_any);
+            List<String> shown = new ArrayList<>();
+            for (Map.Entry<String, String> entry : entries)
+                if (selected.contains(entry.getKey())) shown.add(entry.getValue().split("\n", 2)[0]);
+            return context.getString(R.string.termux_trusted_vpn_packages_summary_selected, TextUtils.join(", ", shown));
+        });
     }
 
 }
@@ -44,6 +106,24 @@ class TermuxPreferencesDataStore extends PreferenceDataStore {
             mInstance = new TermuxPreferencesDataStore(context);
         }
         return mInstance;
+    }
+
+
+
+    @Override
+    public void putStringSet(String key, Set<String> values) {
+        if (mPreferences == null || key == null) return;
+        if ("trusted_vpn_packages".equals(key)) {
+            mPreferences.setTrustedVpnPackages(values);
+            VpnKillSwitch.onTrustedVpnPackagesChanged();
+        }
+    }
+
+    @Override
+    public Set<String> getStringSet(String key, Set<String> defValues) {
+        if (mPreferences == null || key == null) return defValues;
+        if ("trusted_vpn_packages".equals(key)) return mPreferences.getTrustedVpnPackages();
+        return defValues;
     }
 
 
