@@ -21,7 +21,9 @@ import com.termuj.R;
 import com.termuj.shared.logger.Logger;
 import com.termuj.shared.settings.preferences.TermuxAppSharedPreferences;
 
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -218,10 +220,27 @@ public final class VpnKillSwitch {
         if (caps == null || !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return null;
         NetworkInfo info = cm.getNetworkInfo(network);
         String extra = info == null ? null : info.getExtraInfo();
-        if (extra != null && extra.startsWith(VPN_EXTRA_INFO_PREFIX))
-            return extra.substring(VPN_EXTRA_INFO_PREFIX.length());
-        return "";
+        synchronized (sVpnPackageCache) {
+            if (extra != null && extra.startsWith(VPN_EXTRA_INFO_PREFIX)) {
+                String vpnPackage = extra.substring(VPN_EXTRA_INFO_PREFIX.length());
+                sVpnPackageCache.put(network, vpnPackage);
+                return vpnPackage;
+            }
+            // While the app's uid is blocked (e.g. a freezer firewall chain, data saver), the
+            // NetworkInfo is returned as BLOCKED with the extra info cleared. The app owning a
+            // given VPN network never changes, so reuse what was seen for it before.
+            String cached = sVpnPackageCache.get(network);
+            return cached != null ? cached : "";
+        }
     }
+
+    /** VPN app package per VPN network, see {@link #getVpnPackage}. Bounded, least recently used out. */
+    private static final Map<Network, String> sVpnPackageCache = new LinkedHashMap<Network, String>(16, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<Network, String> eldest) {
+            return size() > 16;
+        }
+    };
 
     /**
      * Whether a VPN of vpnPackage (see {@link #getVpnPackage}) is trusted: any VPN while the trusted
