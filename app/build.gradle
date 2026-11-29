@@ -38,12 +38,12 @@ android {
 
         manifestPlaceholders.TERMUX_PACKAGE_NAME = "com.termuj"
         manifestPlaceholders.TERMUX_APP_NAME = "Termuj"
-        manifestPlaceholders.TERMUX_API_APP_NAME = "Termux:API"
-        manifestPlaceholders.TERMUX_BOOT_APP_NAME = "Termux:Boot"
-        manifestPlaceholders.TERMUX_FLOAT_APP_NAME = "Termux:Float"
-        manifestPlaceholders.TERMUX_STYLING_APP_NAME = "Termux:Styling"
-        manifestPlaceholders.TERMUX_TASKER_APP_NAME = "Termux:Tasker"
-        manifestPlaceholders.TERMUX_WIDGET_APP_NAME = "Termux:Widget"
+        manifestPlaceholders.TERMUX_API_APP_NAME = "Termuj:API"
+        manifestPlaceholders.TERMUX_BOOT_APP_NAME = "Termuj:Boot"
+        manifestPlaceholders.TERMUX_FLOAT_APP_NAME = "Termuj:Float"
+        manifestPlaceholders.TERMUX_STYLING_APP_NAME = "Termuj:Styling"
+        manifestPlaceholders.TERMUX_TASKER_APP_NAME = "Termuj:Tasker"
+        manifestPlaceholders.TERMUX_WIDGET_APP_NAME = "Termuj:Widget"
 
         externalNativeBuild {
             ndkBuild {
@@ -146,7 +146,7 @@ def downloadBootstrap(String arch, String expectedChecksum, String version) {
     def digest = java.security.MessageDigest.getInstance("SHA-256")
 
     // The official bootstrap is downloaded to the build directory and then hexpatched from
-    // "com.termuj" to "com.termuj" into src/main/cpp by hexpatchBootstrap().
+    // "com.termux" to "com.termuj" into src/main/cpp by hexpatchBootstrap().
     def localUrl = "build/bootstrap-original/bootstrap-" + arch + ".zip"
     def file = new File(projectDir, localUrl)
     if (file.exists()) {
@@ -190,19 +190,67 @@ def downloadBootstrap(String arch, String expectedChecksum, String version) {
     hexpatchBootstrap(arch, file)
 }
 
+// The TermujHexpatch helper patches file contents, including inside compressed archives. It is
+// run on the build JVM to hexpatch the bootstrap and, dexed, by the apt hook of the
+// termuj-hexpatch package, which is preinstalled in the bootstrap.
+def termujHexpatchClassesDir = new File(buildDir, "termuj-hexpatch/classes")
+def termujHexpatchJar = new File(buildDir, "termuj-hexpatch/termuj-hexpatch.jar")
+def termujHexpatchDebDir = new File(buildDir, "termuj-hexpatch/deb")
+
+task compileTermujHexpatch(type: JavaCompile) {
+    source = fileTree(new File(rootDir, "termuj/hexpatch")).include("**/*.java")
+    classpath = files()
+    destinationDirectory.set(termujHexpatchClassesDir)
+    options.release.set(8)
+}
+
+task dexTermujHexpatch(dependsOn: compileTermujHexpatch) {
+    inputs.dir(termujHexpatchClassesDir)
+    outputs.file(termujHexpatchJar)
+    doLast {
+        termujHexpatchJar.delete()
+        com.android.tools.r8.D8.run(com.android.tools.r8.D8Command.builder()
+            .addProgramFiles(fileTree(termujHexpatchClassesDir).include("**/*.class").files.collect { it.toPath() })
+            .addLibraryFiles(android.bootClasspath.collect { it.toPath() })
+            .setMinApiLevel(project.properties.minSdkVersion.toInteger())
+            .setMode(com.android.tools.r8.CompilationMode.RELEASE)
+            .setOutput(termujHexpatchJar.toPath(), com.android.tools.r8.OutputMode.DexIndexed)
+            .build())
+    }
+}
+
+task buildTermujHexpatchDeb(dependsOn: dexTermujHexpatch) {
+    def packageDir = new File(rootDir, "termuj/hexpatch")
+    def script = new File(rootDir, "termuj/build-hexpatch-deb.py")
+    inputs.files(termujHexpatchJar, script, new File(rootDir, "termuj/debpkg.py"), new File(packageDir, "control"))
+    inputs.dir(new File(packageDir, "files"))
+    outputs.dir(termujHexpatchDebDir)
+    doLast {
+        delete termujHexpatchDebDir
+        exec {
+            commandLine "python3", script.absolutePath, packageDir.absolutePath, termujHexpatchJar.absolutePath, termujHexpatchDebDir.absolutePath
+        }
+    }
+}
+
 def hexpatchBootstrap(String arch, File originalFile) {
     def script = new File(rootDir, "termuj/hexpatch-bootstrap.py")
     def overlayDir = new File(rootDir, "termuj/bootstrap-overlay")
+    def classesDir = new File(buildDir, "termuj-hexpatch/classes")
+    def debs = new File(buildDir, "termuj-hexpatch/deb").listFiles().findAll { it.name.endsWith(".deb") }
+    if (debs.size() != 1) throw new GradleException("Expected one termuj-hexpatch deb, found: " + debs)
+    def deb = debs[0]
     def patchedFile = new File(projectDir, "src/main/cpp/bootstrap-" + arch + ".zip")
 
-    def inputsLastModified = [originalFile.lastModified(), script.lastModified()]
+    def inputsLastModified = [originalFile.lastModified(), script.lastModified(), deb.lastModified()]
     overlayDir.eachFileRecurse { inputsLastModified << it.lastModified() }
     if (patchedFile.exists() && patchedFile.lastModified() > inputsLastModified.max()) return
 
     logger.quiet("Hexpatching " + originalFile + " to " + patchedFile + " ...")
     patchedFile.parentFile.mkdirs()
     exec {
-        commandLine "python3", script.absolutePath, originalFile.absolutePath, patchedFile.absolutePath, overlayDir.absolutePath
+        commandLine "python3", script.absolutePath, originalFile.absolutePath, patchedFile.absolutePath, overlayDir.absolutePath,
+            new File(System.getProperty("java.home"), "bin/java").absolutePath, classesDir.absolutePath, deb.absolutePath
     }
 }
 
@@ -214,7 +262,7 @@ clean {
     }
 }
 
-task downloadBootstraps() {
+task downloadBootstraps(dependsOn: buildTermujHexpatchDeb) {
     doLast {
         def version = "2025.03.28-r1+apt-android-7"
         downloadBootstrap("aarch64", "c8d702b6f742935001c37cda81b8ac69504a95d5cf28f2899532dd8cd4b057eb", version)
