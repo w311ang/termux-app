@@ -26,24 +26,22 @@ import java.util.Set;
 
 /**
  * Kills every other process running under the app's uid (all shells and programs started from
- * the terminal, and plugins sharing the uid) as soon as the app's default network stops going
- * through a VPN, so that they can not keep talking to the outside network directly.
+ * the terminal, and plugins sharing the uid) as soon as the app's default network changes, so that
+ * they can not keep talking to the network outside the trusted VPN they were started on.
  *
- * The kill is triggered by a VPN -> non-VPN transition (or loss of the VPN network). In addition,
- * while the setting is enabled and no VPN is active, {@link #shouldBlockExecution(Context)} makes
- * {@link TermuxService} refuse to start any new session or command, so with no VPN at app start
- * not even the shell is started.
+ * Killing needs no lookup at all: any change of the default network kills (so does switching
+ * between VPNs), only capability updates of the same network don't. Starting processes is where
+ * the VPN is checked: while the setting is enabled, {@link TermuxService} refuses every new session
+ * and task unless the default network is a VPN of a trusted VPN app
+ * ({@link TermuxAppSharedPreferences#getTrustedVpnPackages()}, any VPN app while the list is empty),
+ * so with no trusted VPN at app start not even the shell is started.
  *
- * "VPN" here always means a VPN of a trusted VPN app ({@link TermuxAppSharedPreferences#getTrustedVpnPackages()},
- * any VPN app while the list is empty): an untrusted VPN is handled exactly like no VPN, and switching
- * from a trusted to an untrusted VPN counts as the VPN disconnecting.
+ * The {@link TermuxAppSharedPreferences#shouldKillProcessesOnVpnDisconnect()} setting is read when
+ * used, so toggling it takes effect immediately.
  *
- * The {@link TermuxAppSharedPreferences#shouldKillProcessesOnVpnDisconnect()} setting is read at
- * the moment of the transition, so toggling it takes effect immediately.
- *
- * This is a reactive measure: there is a short window (normally milliseconds) between the VPN
- * going away and the processes being killed. For a leak-proof setup also enable the system's
- * "Block connections without VPN" (lockdown) option.
+ * This is a reactive measure: there is a short window (normally milliseconds) between the network
+ * change and the processes being killed. For a leak-proof setup also enable the kernel "require VPN"
+ * lock (see {@link ForcedVpnMonitor}).
  */
 public final class VpnKillSwitch {
 
@@ -61,7 +59,6 @@ public final class VpnKillSwitch {
 
     /** Only accessed from the callback handler thread. */
     private Network mCurrentDefault;
-    private boolean mCurrentDefaultIsTrustedVpn;
 
     private VpnKillSwitch(Context context, ConnectivityManager connectivityManager) {
         mContext = context.getApplicationContext();
@@ -166,111 +163,197 @@ public final class VpnKillSwitch {
             presenter.showVpnWarning(R.string.title_vpn_leak_possible, R.string.msg_vpn_leak_possible);
     }
 
-    private static boolean isKillSwitchEnabled(Context context) {
+    public static boolean isKillSwitchEnabled(@NonNull Context context) {
         TermuxAppSharedPreferences preferences = TermuxAppSharedPreferences.build(context);
         return preferences != null && preferences.shouldKillProcessesOnVpnDisconnect();
     }
 
     /**
-     * Whether starting a new process (terminal session, background task, plugin command) must be
-     * refused: the kill switch is enabled and the app's default network does not go through a VPN
-     * of a trusted VPN app.
+     * Immediate (non-waiting) check whether starting a new process must be refused: the kill switch
+     * is enabled and the app's default network is not a VPN of a trusted app, including a VPN whose
+     * app can't be read right now. Used by {@link TermuxService} for every new session and task;
+     * interactive paths first wait for an unreadable VPN app with {@link #lookupActiveVpn}.
      */
     public static boolean shouldBlockExecution(@NonNull Context context) {
-        TermuxAppSharedPreferences preferences = TermuxAppSharedPreferences.build(context);
-        if (preferences == null || !preferences.shouldKillProcessesOnVpnDisconnect()) return false;
-        return !isTrustedVpnActive(context);
+        if (!isKillSwitchEnabled(context)) return false;
+        VpnLookup lookup = readActiveVpn(context);
+        return lookup.status != VpnLookup.FOUND || !isTrustedVpnPackage(context, lookup.vpnPackage);
     }
 
-    /** Whether the default network of the app's uid currently goes through a VPN (trusted or not). */
-    public static boolean isVpnActive(@NonNull Context context) {
-        return getActiveVpnPackage(context) != null;
-    }
 
-    /** Whether the default network of the app's uid currently goes through a VPN of a trusted app. */
-    public static boolean isTrustedVpnActive(@NonNull Context context) {
-        return isTrustedVpnPackage(context, getActiveVpnPackage(context));
-    }
 
-    /**
-     * Package of the VPN app providing the app's default network, "" if it's a VPN of unknown
-     * origin, or {@code null} if the default network is not a VPN.
-     */
-    @Nullable
-    public static String getActiveVpnPackage(@NonNull Context context) {
-        ConnectivityManager cm = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
-        if (cm == null) return null;
-        return getVpnPackage(cm, cm.getActiveNetwork());
-    }
-
-    /**
-     * Package of the VPN app providing network ("" if unknown), or {@code null} if it's not a VPN.
+    /*
+     * Which app provides the current VPN.
      *
-     * NetworkCapabilities#getOwnerUid() and the VpnTransportInfo session are redacted for other apps,
-     * but ConnectivityService sets the legacy NetworkInfo extra info of a VPN network to
-     * "VPN:<package of the VPN app>" itself (the VPN app can't change it), and it is not redacted.
-     */
-    @Nullable
-    private static String getVpnPackage(ConnectivityManager cm, @Nullable Network network) {
-        if (network == null) return null;
-        NetworkCapabilities caps = cm.getNetworkCapabilities(network);
-        if (caps == null || !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return null;
-        String vpnPackage = readVpnPackage(cm, network);
-        return VPN_PACKAGE_BLOCKED.equals(vpnPackage) ? "" : vpnPackage;
-    }
-
-    /**
-     * Package of the VPN app of a network already known to be a VPN, "" if unavailable. One binder
-     * call. The VPN app is fixed when the VPN network is created (Vpn#agentConnect:
-     * {@code NetworkAgentConfig.setLegacyExtraInfo("VPN:" + mPackage)}), and switching the VPN app
-     * disconnects the old network first.
+     * NetworkCapabilities#getOwnerUid() and the VpnTransportInfo session are redacted for other apps
+     * (ConnectivityService clears the owner uid for every caller but the VPN app itself), but
+     * ConnectivityService sets the legacy NetworkInfo extra info of a VPN network to
+     * "VPN:<package of the VPN app>" (Vpn#agentConnect: NetworkAgentConfig.setLegacyExtraInfo), which
+     * the VPN app can't change and which is not redacted. The app of a VPN network never changes:
+     * switching the VPN app disconnects the old network first.
      *
-     * While the app's uid is blocked (e.g. a freezer firewall chain, data saver),
+     * While the app's uid is blocked (a freezer firewall chain, data saver, ...),
      * ConnectivityService#filterNetworkInfo returns the NetworkInfo as BLOCKED with the extra info
-     * cleared: {@link #VPN_PACKAGE_BLOCKED} is returned then.
+     * cleared, so the VPN app can't be read then. Nothing can leak while blocked; callers that need
+     * the answer wait for the block to end (an event, not polling) up to a timeout, then fail.
      */
+
+    /** Result of looking up the VPN of the app's default network. */
+    public static final class VpnLookup {
+        /** The default network is not a VPN. */
+        public static final int NO_VPN = 0;
+        /** A VPN; {@link #vpnPackage} is its app, "" if it has no app (unknown origin). */
+        public static final int FOUND = 1;
+        /** A VPN whose app can't be read right now (the uid is blocked), even after waiting. */
+        public static final int UNREADABLE = 2;
+
+        public final int status;
+        @Nullable public final String vpnPackage;
+
+        VpnLookup(int status, @Nullable String vpnPackage) {
+            this.status = status;
+            this.vpnPackage = vpnPackage;
+        }
+    }
+
+    public interface VpnLookupCallback {
+        /** Called on the main thread. */
+        void onVpnLookup(@NonNull VpnLookup lookup);
+    }
+
+    /** How long interactive lookups wait for an unreadable VPN app before failing. */
+    public static final long VPN_LOOKUP_TIMEOUT_MS = 3000;
+
+    /** Read the VPN of the app's default network once, without waiting. */
+    @NonNull
+    public static VpnLookup readActiveVpn(@NonNull Context context) {
+        ConnectivityManager cm = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+        if (cm == null) return new VpnLookup(VpnLookup.NO_VPN, null);
+        Network network = cm.getActiveNetwork();
+        if (network == null) return new VpnLookup(VpnLookup.NO_VPN, null);
+        NetworkCapabilities caps = cm.getNetworkCapabilities(network);
+        if (caps == null || !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN))
+            return new VpnLookup(VpnLookup.NO_VPN, null);
+        return readVpn(cm, network);
+    }
+
     @SuppressWarnings("deprecation")
-    private static String readVpnPackage(ConnectivityManager cm, Network network) {
+    private static VpnLookup readVpn(ConnectivityManager cm, Network network) {
         NetworkInfo info = cm.getNetworkInfo(network);
         String extra = info == null ? null : info.getExtraInfo();
         if (extra != null && extra.startsWith(VPN_EXTRA_INFO_PREFIX))
-            return extra.substring(VPN_EXTRA_INFO_PREFIX.length());
+            return new VpnLookup(VpnLookup.FOUND, extra.substring(VPN_EXTRA_INFO_PREFIX.length()));
         if (info != null && info.getDetailedState() == NetworkInfo.DetailedState.BLOCKED)
-            return VPN_PACKAGE_BLOCKED;
-        return "";
+            return new VpnLookup(VpnLookup.UNREADABLE, null);
+        return new VpnLookup(VpnLookup.FOUND, "");
     }
 
-    /** Returned by {@link #readVpnPackage} while the app's uid is blocked; never a real package. */
-    private static final String VPN_PACKAGE_BLOCKED = "\0blocked";
+    /**
+     * Look up the VPN of the app's default network. If its app can't be read because the uid is
+     * blocked, wait (for a blocked status / default network callback, no polling) until it can, up
+     * to timeoutMs, then report {@link VpnLookup#UNREADABLE}. callback runs once, on the main thread.
+     */
+    public static void lookupActiveVpn(@NonNull Context context, long timeoutMs, @NonNull VpnLookupCallback callback) {
+        final Context appContext = context.getApplicationContext();
+        VpnLookup first = readActiveVpn(appContext);
+        if (first.status != VpnLookup.UNREADABLE) {
+            sMainHandler.post(() -> callback.onVpnLookup(first));
+            return;
+        }
+
+        ConnectivityManager cm = (ConnectivityManager) appContext.getSystemService(Context.CONNECTIVITY_SERVICE);
+        final boolean[] done = {false};
+        final ConnectivityManager.NetworkCallback[] holder = new ConnectivityManager.NetworkCallback[1];
+        final Runnable[] finish = new Runnable[1];
+
+        Runnable recheck = () -> {
+            if (done[0]) return;
+            VpnLookup lookup = readActiveVpn(appContext);
+            if (lookup.status == VpnLookup.UNREADABLE) return;
+            done[0] = true;
+            finish[0].run();
+            callback.onVpnLookup(lookup);
+        };
+        Runnable timeout = () -> {
+            if (done[0]) return;
+            done[0] = true;
+            finish[0].run();
+            Logger.logInfo(LOG_TAG, "VPN app still unreadable after " + timeoutMs + " ms");
+            callback.onVpnLookup(new VpnLookup(VpnLookup.UNREADABLE, null));
+        };
+        finish[0] = () -> {
+            sMainHandler.removeCallbacks(timeout);
+            try {
+                cm.unregisterNetworkCallback(holder[0]);
+            } catch (RuntimeException ignored) {
+            }
+        };
+        holder[0] = new ConnectivityManager.NetworkCallback() {
+            @Override
+            public void onBlockedStatusChanged(@NonNull Network network, boolean blocked) {
+                if (!blocked) sMainHandler.post(recheck);
+            }
+
+            @Override
+            public void onCapabilitiesChanged(@NonNull Network network, @NonNull NetworkCapabilities caps) {
+                sMainHandler.post(recheck);
+            }
+
+            @Override
+            public void onLost(@NonNull Network network) {
+                sMainHandler.post(recheck);
+            }
+        };
+
+        Logger.logInfo(LOG_TAG, "VPN app unreadable (uid blocked), waiting up to " + timeoutMs + " ms");
+        sMainHandler.postDelayed(timeout, timeoutMs);
+        try {
+            cm.registerDefaultNetworkCallback(holder[0]);
+        } catch (RuntimeException e) {
+            Logger.logStackTraceWithMessage(LOG_TAG, "Failed to wait for the VPN app", e);
+            sMainHandler.removeCallbacks(timeout);
+            sMainHandler.post(timeout);
+        }
+    }
 
     /**
-     * Whether a VPN of vpnPackage (see {@link #getVpnPackage}) is trusted: any VPN while the trusted
-     * list is empty, otherwise only VPNs of listed packages (never a VPN of unknown origin).
+     * Whether a VPN of vpnPackage is trusted by the current setting: any VPN while the trusted list
+     * is empty, otherwise only VPNs of listed packages (never a VPN of unknown origin).
      */
-    private static boolean isTrustedVpnPackage(Context context, @Nullable String vpnPackage) {
-        if (vpnPackage == null) return false;
+    public static boolean isTrustedVpnPackage(@NonNull Context context, @Nullable String vpnPackage) {
         TermuxAppSharedPreferences preferences = TermuxAppSharedPreferences.build(context);
-        Set<String> trusted = preferences == null ? null : preferences.getTrustedVpnPackages();
+        return isTrustedVpnPackage(preferences == null ? null : preferences.getTrustedVpnPackages(), vpnPackage);
+    }
+
+    /** Same as {@link #isTrustedVpnPackage(Context, String)} for a given trusted list. */
+    public static boolean isTrustedVpnPackage(@Nullable Set<String> trusted, @Nullable String vpnPackage) {
+        if (vpnPackage == null) return false;
         if (trusted == null || trusted.isEmpty()) return true;
         return !vpnPackage.isEmpty() && trusted.contains(vpnPackage);
     }
 
     /**
-     * Called after the trusted VPN apps setting changed: re-evaluate the current default network,
-     * so dropping the trust of the VPN in use is handled like that VPN disconnecting.
+     * Kill all app processes now, e.g. after the VPN in use was removed from the trusted list.
+     * Runs on the kill switch thread.
      */
-    public static void onTrustedVpnPackagesChanged() {
+    public static void killAllProcesses(@NonNull String reason) {
         VpnKillSwitch killSwitch = sInstance;
         if (killSwitch == null) return;
-        killSwitch.mHandler.post(() -> {
-            if (killSwitch.mCurrentDefault == null) return;
-            boolean wasTrustedVpn = killSwitch.mCurrentDefaultIsTrustedVpn;
-            killSwitch.mCurrentDefaultIsTrustedVpn = false;
-            killSwitch.verifyCurrentDefault(killSwitch.mConnectivityManager.getNetworkCapabilities(killSwitch.mCurrentDefault));
-            if (wasTrustedVpn && !killSwitch.mCurrentDefaultIsTrustedVpn)
-                killSwitch.killAll("the VPN in use is no longer trusted");
-        });
+        killSwitch.mHandler.post(() -> killSwitch.killAll(reason));
     }
+
+
+
+    /*
+     * Kill on default network changes.
+     *
+     * Any change of the default network kills, before and without any lookup: the decision needs
+     * nothing but the Network the callback carries, so it works the same right after being frozen
+     * or while the uid is blocked. Switching from one trusted VPN to another (or a VPN app
+     * re-creating its network) therefore also kills, which is accepted. Only capability updates of
+     * the same network (e.g. the VPN's underlying network changing) don't. Whether a new VPN is
+     * trusted only matters for starting processes, which is checked then.
+     */
 
     private void register() {
         // Deliver callbacks on a dedicated thread, so a busy main thread can not delay the kill.
@@ -282,27 +365,18 @@ public final class VpnKillSwitch {
         ConnectivityManager.NetworkCallback callback = new ConnectivityManager.NetworkCallback() {
             @Override
             public void onAvailable(@NonNull Network network) {
-                // Before API 26 onCapabilitiesChanged() is not guaranteed to follow, so query them.
-                onDefaultNetworkCapabilities(network, mConnectivityManager.getNetworkCapabilities(network));
+                onDefaultNetwork(network);
             }
 
             @Override
             public void onCapabilitiesChanged(@NonNull Network network, @NonNull NetworkCapabilities caps) {
-                onDefaultNetworkCapabilities(network, caps);
-            }
-
-            @Override
-            public void onBlockedStatusChanged(@NonNull Network network, boolean blocked) {
-                // Verification that was impossible while blocked (VPN app unreadable) is done now.
-                if (!blocked && network.equals(mCurrentDefault) && !mCurrentDefaultIsTrustedVpn)
-                    verifyCurrentDefault(mConnectivityManager.getNetworkCapabilities(network));
+                onDefaultNetwork(network);
             }
 
             @Override
             public void onLost(@NonNull Network network) {
                 if (!network.equals(mCurrentDefault)) return;
                 mCurrentDefault = null;
-                mCurrentDefaultIsTrustedVpn = false;
                 killAll("default network lost");
             }
         };
@@ -323,11 +397,6 @@ public final class VpnKillSwitch {
                 }
 
                 @Override
-                public void onBlockedStatusChanged(@NonNull Network network, boolean blocked) {
-                    handler.post(() -> callback.onBlockedStatusChanged(network, blocked));
-                }
-
-                @Override
                 public void onLost(@NonNull Network network) {
                     handler.post(() -> callback.onLost(network));
                 }
@@ -336,55 +405,24 @@ public final class VpnKillSwitch {
         Logger.logDebug(LOG_TAG, "Registered default network callback");
     }
 
-    /**
-     * Any change of the default network kills, before and without any lookup: the decision needs
-     * nothing but the Network the callback carries, so it works the same right after being frozen
-     * or while the uid is blocked. Switching from one trusted VPN to another (or a VPN app
-     * re-creating its network) therefore also kills, which is accepted. Only capability updates of
-     * the same network (e.g. the VPN's underlying network changing) don't.
-     *
-     * Whether the new default is a trusted VPN is looked up only afterwards, see
-     * {@link #verifyCurrentDefault}; starting new processes is checked separately with a fresh
-     * lookup ({@link #shouldBlockExecution}).
-     */
-    private void onDefaultNetworkCapabilities(Network network, NetworkCapabilities caps) {
-        if (!network.equals(mCurrentDefault)) {
-            mCurrentDefault = network;
-            mCurrentDefaultIsTrustedVpn = false;
-            killAll("default network changed");
-        }
-        if (!mCurrentDefaultIsTrustedVpn) verifyCurrentDefault(caps);
-    }
-
-    /**
-     * Record whether the current default network is a VPN of a trusted app, after any kill. While
-     * the uid is blocked the VPN app can't be read; onBlockedStatusChanged() retries once unblocked.
-     */
-    private void verifyCurrentDefault(NetworkCapabilities caps) {
-        if (caps == null || !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) || mCurrentDefault == null) return;
-        String vpnPackage = readVpnPackage(mConnectivityManager, mCurrentDefault);
-        if (VPN_PACKAGE_BLOCKED.equals(vpnPackage)) {
-            Logger.logInfo(LOG_TAG, "Default VPN app unreadable while blocked, verifying once unblocked");
-            return;
-        }
-        mCurrentDefaultIsTrustedVpn = isTrustedVpnPackage(mContext, vpnPackage);
-        Logger.logInfo(LOG_TAG, "Default network is a " + (mCurrentDefaultIsTrustedVpn ? "trusted" : "untrusted")
-            + " VPN of \"" + vpnPackage + "\"");
+    private void onDefaultNetwork(Network network) {
+        if (network.equals(mCurrentDefault)) return;
+        mCurrentDefault = network;
+        killAll("default network changed");
     }
 
     private void killAll(String reason) {
-        TermuxAppSharedPreferences preferences = TermuxAppSharedPreferences.build(mContext);
-        if (preferences == null || !preferences.shouldKillProcessesOnVpnDisconnect()) {
+        if (!isKillSwitchEnabled(mContext)) {
             Logger.logInfo(LOG_TAG, reason + ", kill switch is turned off");
             return;
         }
 
         // kill(-1, sig) signals every process the caller is allowed to signal, except init and the
-        // caller itself. For an app that is exactly the other processes of its own uid.
+        // caller itself: for an app, exactly the other processes of its own uid. It fails with
+        // ESRCH when there was no such process to signal.
         try {
             Os.kill(-1, OsConstants.SIGKILL);
         } catch (ErrnoException e) {
-            // ESRCH: there was no other process, e.g. none could start without a trusted VPN.
             if (e.errno == OsConstants.ESRCH) {
                 Logger.logDebug(LOG_TAG, reason + ", no process to kill");
                 return;
@@ -396,10 +434,10 @@ public final class VpnKillSwitch {
         Logger.showToast(mContext, mContext.getString(R.string.msg_vpn_kill_switch_triggered), true);
 
         // Without the kernel "require VPN" lock, traffic could have left directly in the window
-        // between the VPN going down and the kill above.
+        // between the change and the kill above.
         Boolean forced = ForcedVpnMonitor.queryForced(Process.myUid());
         if (Boolean.FALSE.equals(forced)) {
-            Logger.logInfo(LOG_TAG, "Forced VPN was not enabled when the VPN disconnected");
+            Logger.logInfo(LOG_TAG, "Forced VPN was not enabled when the processes were killed");
             raiseWarning(WARNING_LEAK_AFTER_DISCONNECT);
         }
     }

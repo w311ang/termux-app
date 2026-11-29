@@ -335,11 +335,30 @@ public class TermuxTerminalSessionClient extends TermuxTerminalSessionClientBase
         TermuxService service = mActivity.getTermuxService();
         if (service == null) return;
 
-        if (VpnKillSwitch.shouldBlockExecution(mActivity)) {
-            showVpnNotConnectedDialog(service, isFailSafe, sessionName);
-        } else if (service.isTermuxSessionsEmpty() && VpnKillSwitch.shouldWarnForcedVpnMissing(mActivity)) {
-            showForcedVpnMissingDialog(isFailSafe, sessionName);
-        } else if (service.getTermuxSessionsSize() >= MAX_SESSIONS) {
+        if (!VpnKillSwitch.isKillSwitchEnabled(mActivity)) {
+            createNewSession(service, isFailSafe, sessionName);
+            return;
+        }
+
+        // Find out which app provides the current VPN, waiting a little if it can't be read right
+        // now (the uid is blocked), then decide.
+        VpnKillSwitch.lookupActiveVpn(mActivity, VpnKillSwitch.VPN_LOOKUP_TIMEOUT_MS, lookup -> {
+            if (mActivity.isFinishing()) return;
+            TermuxService termuxService = mActivity.getTermuxService();
+            if (termuxService == null) return;
+
+            if (lookup.status != VpnKillSwitch.VpnLookup.FOUND || !VpnKillSwitch.isTrustedVpnPackage(mActivity, lookup.vpnPackage)) {
+                showVpnRefusedDialog(termuxService, lookup, isFailSafe, sessionName);
+            } else if (termuxService.isTermuxSessionsEmpty() && VpnKillSwitch.shouldWarnForcedVpnMissing(mActivity)) {
+                showForcedVpnMissingDialog(isFailSafe, sessionName);
+            } else {
+                createNewSession(termuxService, isFailSafe, sessionName);
+            }
+        });
+    }
+
+    private void createNewSession(TermuxService service, boolean isFailSafe, String sessionName) {
+        if (service.getTermuxSessionsSize() >= MAX_SESSIONS) {
             new AlertDialog.Builder(mActivity).setTitle(R.string.title_max_terminals_reached).setMessage(R.string.msg_max_terminals_reached)
                 .setPositiveButton(android.R.string.ok, null).show();
         } else {
@@ -363,18 +382,27 @@ public class TermuxTerminalSessionClient extends TermuxTerminalSessionClientBase
     }
 
     /**
-     * The VPN kill switch is enabled but no VPN is active, so no shell is started. Let the user
-     * retry once the VPN is up, open settings to turn the kill switch off, or leave. Without any
-     * existing session there is nothing to go back to, so the dialog can't be dismissed then.
+     * The VPN kill switch is enabled and there is no trusted VPN (none, an untrusted one, or one
+     * whose app couldn't be read in time), so no shell is started. Let the user retry, open settings
+     * to change the setting, or leave. Without any existing session there is nothing to go back to,
+     * so the dialog can't be dismissed then.
      */
-    private void showVpnNotConnectedDialog(TermuxService service, boolean isFailSafe, String sessionName) {
+    private void showVpnRefusedDialog(TermuxService service, VpnKillSwitch.VpnLookup lookup, boolean isFailSafe, String sessionName) {
         boolean noSessions = service.isTermuxSessionsEmpty();
 
-        // A VPN is up but not from a trusted VPN app: say which app it is.
-        String vpnPackage = VpnKillSwitch.getActiveVpnPackage(mActivity);
-        CharSequence title = mActivity.getString(vpnPackage == null ? R.string.title_vpn_not_connected : R.string.title_vpn_untrusted);
-        CharSequence message = vpnPackage == null ? mActivity.getString(R.string.msg_vpn_not_connected)
-            : mActivity.getString(R.string.msg_vpn_untrusted, getAppLabel(vpnPackage));
+        CharSequence title;
+        CharSequence message;
+        if (lookup.status == VpnKillSwitch.VpnLookup.NO_VPN) {
+            title = mActivity.getString(R.string.title_vpn_not_connected);
+            message = mActivity.getString(R.string.msg_vpn_not_connected);
+        } else if (lookup.status == VpnKillSwitch.VpnLookup.UNREADABLE) {
+            title = mActivity.getString(R.string.title_vpn_unreadable);
+            message = mActivity.getString(R.string.msg_vpn_unreadable);
+        } else {
+            // A VPN is up but not from a trusted VPN app: say which app it is.
+            title = mActivity.getString(R.string.title_vpn_untrusted);
+            message = mActivity.getString(R.string.msg_vpn_untrusted, getAppLabel(lookup.vpnPackage));
+        }
 
         new AlertDialog.Builder(mActivity)
             .setTitle(title)

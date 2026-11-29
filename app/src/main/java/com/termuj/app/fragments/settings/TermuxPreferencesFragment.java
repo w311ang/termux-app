@@ -9,6 +9,8 @@ import android.net.VpnService;
 import android.os.Bundle;
 import android.text.TextUtils;
 
+import android.app.AlertDialog;
+
 import androidx.annotation.Keep;
 import androidx.preference.MultiSelectListPreference;
 import androidx.preference.PreferenceDataStore;
@@ -21,6 +23,7 @@ import com.termuj.shared.settings.preferences.TermuxAppSharedPreferences;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -85,6 +88,49 @@ public class TermuxPreferencesFragment extends PreferenceFragmentCompat {
                 if (selected.contains(entry.getKey())) shown.add(entry.getValue().split("\n", 2)[0]);
             return context.getString(R.string.termux_trusted_vpn_packages_summary_selected, TextUtils.join(", ", shown));
         });
+
+        // Check the new list against the VPN in use before saving it.
+        preference.setOnPreferenceChangeListener((p, newValue) -> {
+            @SuppressWarnings("unchecked")
+            Set<String> newTrusted = new HashSet<>((Set<String>) newValue);
+            onTrustedVpnPackagesChange((MultiSelectListPreference) p, newTrusted);
+            return false; // saved below once checked
+        });
+    }
+
+    /**
+     * Save a new trusted VPN apps list only once the app of the VPN in use is known: if it can't be
+     * read (the uid is blocked) even after waiting, the change is refused. If the VPN in use is not
+     * trusted by the new list, all processes are killed, like for a disconnect.
+     */
+    private void onTrustedVpnPackagesChange(MultiSelectListPreference preference, Set<String> newTrusted) {
+        Context context = getContext();
+        if (context == null) return;
+
+        AlertDialog checking = null;
+        if (VpnKillSwitch.readActiveVpn(context).status == VpnKillSwitch.VpnLookup.UNREADABLE) {
+            checking = new AlertDialog.Builder(context).setMessage(R.string.msg_checking_vpn).setCancelable(false).show();
+        }
+        final AlertDialog checkingDialog = checking;
+
+        VpnKillSwitch.lookupActiveVpn(context, VpnKillSwitch.VPN_LOOKUP_TIMEOUT_MS, lookup -> {
+            if (checkingDialog != null) checkingDialog.dismiss();
+            if (!isAdded()) return;
+
+            if (lookup.status == VpnKillSwitch.VpnLookup.UNREADABLE) {
+                new AlertDialog.Builder(context)
+                    .setTitle(R.string.title_trusted_vpn_change_failed)
+                    .setMessage(R.string.msg_trusted_vpn_change_failed)
+                    .setPositiveButton(android.R.string.ok, null)
+                    .show();
+                return;
+            }
+
+            preference.setValues(newTrusted); // persists through the data store, updates the summary
+
+            if (lookup.status == VpnKillSwitch.VpnLookup.FOUND && !VpnKillSwitch.isTrustedVpnPackage(newTrusted, lookup.vpnPackage))
+                VpnKillSwitch.killAllProcesses("the VPN in use is no longer trusted");
+        });
     }
 
 }
@@ -115,7 +161,6 @@ class TermuxPreferencesDataStore extends PreferenceDataStore {
         if (mPreferences == null || key == null) return;
         if ("trusted_vpn_packages".equals(key)) {
             mPreferences.setTrustedVpnPackages(values);
-            VpnKillSwitch.onTrustedVpnPackagesChanged();
         }
     }
 
