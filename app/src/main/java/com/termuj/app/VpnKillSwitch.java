@@ -36,8 +36,8 @@ import java.util.Set;
  * ({@link TermuxAppSharedPreferences#getTrustedVpnPackages()}; an empty list trusts no VPN at all),
  * so with no trusted VPN at app start not even the shell is started.
  *
- * The {@link TermuxAppSharedPreferences#shouldKillProcessesOnVpnDisconnect()} setting is read when
- * used, so toggling it takes effect immediately.
+ * The {@link TermuxAppSharedPreferences#shouldKillProcessesOnVpnDisconnect()} setting is cached in
+ * memory and updated when it is changed, so toggling it takes effect immediately.
  *
  * This is a reactive measure: there is a short window (normally milliseconds) between the network
  * change and the processes being killed. For a leak-proof setup also enable the kernel "require VPN"
@@ -84,6 +84,7 @@ public final class VpnKillSwitch {
         }
 
         final Context appContext = context.getApplicationContext();
+        isKillSwitchEnabled(appContext); // load the cached setting before any network callback
         ForcedVpnMonitor.start(Process.myUid(), forced -> onForcedVpnStateChanged(appContext, forced));
     }
 
@@ -183,9 +184,25 @@ public final class VpnKillSwitch {
             presenter.showVpnWarning(R.string.title_vpn_leak_possible, R.string.msg_vpn_leak_unverified);
     }
 
+    /**
+     * The kill switch setting, cached in memory so that deciding to kill reads a field instead of
+     * the preferences. Loaded once, then updated by {@link #onKillSwitchSettingChanged(boolean)},
+     * called by the only writer of the setting (the settings screen).
+     */
+    private static volatile Boolean sKillSwitchEnabled;
+
     public static boolean isKillSwitchEnabled(@NonNull Context context) {
+        Boolean enabled = sKillSwitchEnabled;
+        if (enabled != null) return enabled;
         TermuxAppSharedPreferences preferences = TermuxAppSharedPreferences.build(context);
-        return preferences != null && preferences.shouldKillProcessesOnVpnDisconnect();
+        enabled = preferences != null && preferences.shouldKillProcessesOnVpnDisconnect();
+        sKillSwitchEnabled = enabled;
+        return enabled;
+    }
+
+    /** Called after the kill switch setting was changed and saved. */
+    public static void onKillSwitchSettingChanged(boolean enabled) {
+        sKillSwitchEnabled = enabled;
     }
 
     /**

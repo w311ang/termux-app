@@ -181,6 +181,7 @@ class TermuxPreferencesDataStore extends PreferenceDataStore {
         switch (key) {
             case "kill_processes_on_vpn_disconnect":
                 mPreferences.setKillProcessesOnVpnDisconnect(value);
+                VpnKillSwitch.onKillSwitchSettingChanged(value);
                 break;
             default:
                 break;
