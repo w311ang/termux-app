@@ -348,10 +348,12 @@ public class TermuxTerminalSessionClient extends TermuxTerminalSessionClientBase
             TermuxService termuxService = mActivity.getTermuxService();
             if (termuxService == null) return;
 
+            int forcedVpn;
             if (lookup.status != VpnKillSwitch.VpnLookup.FOUND || !VpnKillSwitch.isTrustedVpnPackage(mActivity, lookup.vpnPackage)) {
                 showVpnRefusedDialog(termuxService, lookup, isFailSafe, sessionName);
-            } else if (termuxService.isTermuxSessionsEmpty() && VpnKillSwitch.shouldWarnForcedVpnMissing(mActivity)) {
-                showForcedVpnMissingDialog(isFailSafe, sessionName);
+            } else if (termuxService.isTermuxSessionsEmpty()
+                && (forcedVpn = VpnKillSwitch.checkForcedVpnForStartup(mActivity)) != VpnKillSwitch.FORCED_VPN_OK) {
+                showForcedVpnMissingDialog(forcedVpn == VpnKillSwitch.FORCED_VPN_UNREADABLE, isFailSafe, sessionName);
             } else {
                 createNewSession(termuxService, isFailSafe, sessionName);
             }
@@ -440,10 +442,10 @@ public class TermuxTerminalSessionClient extends TermuxTerminalSessionClientBase
      * The VPN is connected but the kernel "require VPN" lock isn't enabled for the app, so traffic
      * could leak in the window between a VPN drop and the kill switch. The user may start anyway.
      */
-    private void showForcedVpnMissingDialog(boolean isFailSafe, String sessionName) {
+    private void showForcedVpnMissingDialog(boolean unreadable, boolean isFailSafe, String sessionName) {
         new AlertDialog.Builder(mActivity)
-            .setTitle(R.string.title_forced_vpn_missing)
-            .setMessage(R.string.msg_forced_vpn_missing)
+            .setTitle(unreadable ? R.string.title_forced_vpn_unreadable : R.string.title_forced_vpn_missing)
+            .setMessage(unreadable ? R.string.msg_forced_vpn_unreadable : R.string.msg_forced_vpn_missing)
             .setCancelable(false)
             .setPositiveButton(R.string.action_forced_vpn_start_anyway, (dialog, which) -> {
                 VpnKillSwitch.acknowledgeForcedVpnMissing();

@@ -114,6 +114,8 @@ public final class VpnKillSwitch {
     private static final Set<Integer> sPendingWarnings = new LinkedHashSet<>();
     private static final int WARNING_FORCED_VPN_REMOVED = 0;
     private static final int WARNING_LEAK_AFTER_DISCONNECT = 1;
+    private static final int WARNING_FORCED_VPN_UNREADABLE = 2;
+    private static final int WARNING_LEAK_UNVERIFIED = 3;
 
     /** Called on the main thread when TermuxActivity becomes visible ({@code presenter}) or hidden ({@code null}). */
     public static void setWarningPresenter(WarningPresenter presenter) {
@@ -124,14 +126,23 @@ public final class VpnKillSwitch {
         sPendingWarnings.clear();
     }
 
+    /** Result of {@link #checkForcedVpnForStartup}. */
+    public static final int FORCED_VPN_OK = 0;
+    /** The kernel "require VPN" lock is not enabled for the app. */
+    public static final int FORCED_VPN_MISSING = 1;
+    /** Whether the lock is enabled can't be read (the routing rules couldn't be read). */
+    public static final int FORCED_VPN_UNREADABLE = 2;
+
     /**
-     * Whether to ask the user before starting the first shell: the kill switch is enabled, a VPN is
-     * active, but the kernel "require VPN" lock is not enabled for the app, and the user hasn't
-     * already chosen to start anyway.
+     * Whether to ask the user before starting the first shell because the kernel "require VPN" lock
+     * is not enabled for the app, or can't be read: only while the kill switch is enabled and the
+     * user hasn't already chosen to start anyway.
      */
-    public static boolean shouldWarnForcedVpnMissing(@NonNull Context context) {
-        if (sForcedVpnMissingAcknowledged || !isKillSwitchEnabled(context)) return false;
-        return Boolean.FALSE.equals(ForcedVpnMonitor.queryForced(Process.myUid()));
+    public static int checkForcedVpnForStartup(@NonNull Context context) {
+        if (sForcedVpnMissingAcknowledged || !isKillSwitchEnabled(context)) return FORCED_VPN_OK;
+        Boolean forced = ForcedVpnMonitor.queryForced(Process.myUid());
+        if (forced == null) return FORCED_VPN_UNREADABLE;
+        return forced ? FORCED_VPN_OK : FORCED_VPN_MISSING;
     }
 
     public static void acknowledgeForcedVpnMissing() {
@@ -141,7 +152,12 @@ public final class VpnKillSwitch {
     private static void onForcedVpnStateChanged(Context context, Boolean forced) {
         Boolean previous = sForcedVpn;
         sForcedVpn = forced;
-        if (Boolean.TRUE.equals(previous) && Boolean.FALSE.equals(forced) && isKillSwitchEnabled(context)) {
+        if (!Boolean.TRUE.equals(previous) || Boolean.TRUE.equals(forced) || !isKillSwitchEnabled(context)) return;
+        if (forced == null) {
+            // The monitor failed: whether the lock is still there can't be told anymore.
+            Logger.logInfo(LOG_TAG, "Forced VPN state for the app uid can no longer be read");
+            raiseWarning(WARNING_FORCED_VPN_UNREADABLE);
+        } else {
             Logger.logInfo(LOG_TAG, "Forced VPN was removed for the app uid");
             raiseWarning(WARNING_FORCED_VPN_REMOVED);
         }
@@ -161,6 +177,10 @@ public final class VpnKillSwitch {
             presenter.showVpnWarning(R.string.title_forced_vpn_removed, R.string.msg_forced_vpn_removed);
         else if (warning == WARNING_LEAK_AFTER_DISCONNECT)
             presenter.showVpnWarning(R.string.title_vpn_leak_possible, R.string.msg_vpn_leak_possible);
+        else if (warning == WARNING_FORCED_VPN_UNREADABLE)
+            presenter.showVpnWarning(R.string.title_forced_vpn_unreadable, R.string.msg_forced_vpn_no_longer_readable);
+        else if (warning == WARNING_LEAK_UNVERIFIED)
+            presenter.showVpnWarning(R.string.title_vpn_leak_possible, R.string.msg_vpn_leak_unverified);
     }
 
     public static boolean isKillSwitchEnabled(@NonNull Context context) {
@@ -473,6 +493,9 @@ public final class VpnKillSwitch {
         if (Boolean.FALSE.equals(forced)) {
             Logger.logInfo(LOG_TAG, "Forced VPN was not enabled when the processes were killed");
             raiseWarning(WARNING_LEAK_AFTER_DISCONNECT);
+        } else if (forced == null) {
+            Logger.logInfo(LOG_TAG, "Forced VPN state couldn't be read when the processes were killed");
+            raiseWarning(WARNING_LEAK_UNVERIFIED);
         }
     }
 
