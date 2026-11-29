@@ -190,7 +190,7 @@
             <string name="termux_kill_processes_on_vpn_disconnect_on">Immediately kill all &TERMUX_APP_NAME;
                 processes when the VPN disconnects, and refuse to start any shell or command while no VPN
                 is connected, to avoid leaking connections outside the VPN. (Default)</string>
-            <string name="msg_vpn_kill_switch_triggered">VPN disconnected: all &TERMUX_APP_NAME; processes were killed</string>
+            <string name="msg_vpn_kill_switch_triggered">Network changed away from the trusted VPN: all &TERMUX_APP_NAME; processes were killed</string>
             <string name="msg_vpn_kill_switch_blocked_execution">No trusted VPN is connected: refusing to start &TERMUX_APP_NAME; processes</string>
 
             <!-- Trusted VPN apps -->
