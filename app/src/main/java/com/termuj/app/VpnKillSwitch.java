@@ -333,6 +333,31 @@ public final class VpnKillSwitch {
     }
 
     /**
+     * Incremented (on the kill switch thread) for every default network change, right before the
+     * kill. Closes the gap between checking the network and actually starting a process: a change
+     * in between would otherwise kill nothing (the process doesn't exist yet) and let it run on the
+     * new network. See {@link #networkGeneration()} and {@link #killIfNetworkChangedSince(long)}.
+     */
+    private static volatile long sNetworkGeneration;
+
+    /** Read before checking the network for starting a process. */
+    public static long networkGeneration() {
+        return sNetworkGeneration;
+    }
+
+    /**
+     * Call right after starting a process that was allowed by a check made after reading
+     * generation: if the default network changed in between, kill all processes now (on the
+     * calling thread), since the kill for that change may have run before the process existed.
+     * A change after this call is handled by the regular kill.
+     */
+    public static void killIfNetworkChangedSince(long generation) {
+        if (sNetworkGeneration == generation) return;
+        VpnKillSwitch killSwitch = sInstance;
+        if (killSwitch != null) killSwitch.killAll("default network changed while starting a process");
+    }
+
+    /**
      * Kill all app processes now, e.g. after the VPN in use was removed from the trusted list.
      * Runs on the kill switch thread.
      */
@@ -377,6 +402,7 @@ public final class VpnKillSwitch {
             public void onLost(@NonNull Network network) {
                 if (!network.equals(mCurrentDefault)) return;
                 mCurrentDefault = null;
+                sNetworkGeneration++;
                 killAll("default network lost");
             }
         };
@@ -408,6 +434,7 @@ public final class VpnKillSwitch {
     private void onDefaultNetwork(Network network) {
         if (network.equals(mCurrentDefault)) return;
         mCurrentDefault = network;
+        sNetworkGeneration++;
         killAll("default network changed");
     }
 

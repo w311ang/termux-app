@@ -444,12 +444,14 @@ public final class TermuxService extends Service implements TermuxTask.TermuxTas
             return null;
         }
 
+        long vpnNetworkGeneration = VpnKillSwitch.networkGeneration();
         if (isExecutionBlockedByVpnKillSwitch(executionCommand)) return null;
 
         if (Logger.getLogLevel() >= Logger.LOG_LEVEL_VERBOSE)
             Logger.logVerboseExtended(LOG_TAG, executionCommand.toString());
 
         TermuxTask newTermuxTask = TermuxTask.execute(this, executionCommand, this, new TermuxShellEnvironmentClient(), false);
+        VpnKillSwitch.killIfNetworkChangedSince(vpnNetworkGeneration);
         if (newTermuxTask == null) {
             Logger.logError(LOG_TAG, "Failed to execute new TermuxTask command for:\n" + executionCommand.getCommandIdAndLabelLogString());
             // If the execution command was started for a plugin, then process the error
@@ -538,6 +540,7 @@ public final class TermuxService extends Service implements TermuxTask.TermuxTas
             return null;
         }
 
+        long vpnNetworkGeneration = VpnKillSwitch.networkGeneration();
         if (isExecutionBlockedByVpnKillSwitch(executionCommand)) return null;
 
         if (Logger.getLogLevel() >= Logger.LOG_LEVEL_VERBOSE)
@@ -548,6 +551,7 @@ public final class TermuxService extends Service implements TermuxTask.TermuxTas
         // then no need to set stdout
         executionCommand.terminalTranscriptRows = getTerminalTranscriptRows();
         TermuxSession newTermuxSession = TermuxSession.execute(this, executionCommand, getTermuxTerminalSessionClient(), this, new TermuxShellEnvironmentClient(), sessionName, executionCommand.isPluginExecutionCommand);
+        VpnKillSwitch.killIfNetworkChangedSince(vpnNetworkGeneration);
         if (newTermuxSession == null) {
             Logger.logError(LOG_TAG, "Failed to execute new TermuxSession command for:\n" + executionCommand.getCommandIdAndLabelLogString());
             // If the execution command was started for a plugin, then process the error
