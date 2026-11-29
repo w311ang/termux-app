@@ -24,6 +24,7 @@ import com.termuj.app.TermuxService;
 import com.termuj.app.VpnKillSwitch;
 import com.termuj.app.activities.SettingsActivity;
 import com.termuj.shared.settings.properties.TermuxPropertyConstants;
+import com.termuj.shared.settings.preferences.TermuxAppSharedPreferences;
 import com.termuj.shared.terminal.io.BellHandler;
 import com.termuj.shared.logger.Logger;
 import com.termuj.terminal.TerminalColors;
@@ -399,9 +400,13 @@ public class TermuxTerminalSessionClient extends TermuxTerminalSessionClientBase
             title = mActivity.getString(R.string.title_vpn_unreadable);
             message = mActivity.getString(R.string.msg_vpn_unreadable);
         } else {
-            // A VPN is up but not from a trusted VPN app: say which app it is.
+            // A VPN is up but not from a trusted VPN app: say which app it is, and whether that's
+            // because no VPN app has been trusted yet.
+            TermuxAppSharedPreferences preferences = TermuxAppSharedPreferences.build(mActivity);
+            boolean noneTrusted = preferences == null || preferences.getTrustedVpnPackages().isEmpty();
             title = mActivity.getString(R.string.title_vpn_untrusted);
-            message = mActivity.getString(R.string.msg_vpn_untrusted, getAppLabel(lookup.vpnPackage));
+            message = mActivity.getString(noneTrusted ? R.string.msg_vpn_no_trusted_apps : R.string.msg_vpn_untrusted,
+                getAppLabel(lookup.vpnPackage));
         }
 
         new AlertDialog.Builder(mActivity)

@@ -33,7 +33,7 @@ import java.util.Set;
  * between VPNs), only capability updates of the same network don't. Starting processes is where
  * the VPN is checked: while the setting is enabled, {@link TermuxService} refuses every new session
  * and task unless the default network is a VPN of a trusted VPN app
- * ({@link TermuxAppSharedPreferences#getTrustedVpnPackages()}, any VPN app while the list is empty),
+ * ({@link TermuxAppSharedPreferences#getTrustedVpnPackages()}; an empty list trusts no VPN at all),
  * so with no trusted VPN at app start not even the shell is started.
  *
  * The {@link TermuxAppSharedPreferences#shouldKillProcessesOnVpnDisconnect()} setting is read when
@@ -317,8 +317,8 @@ public final class VpnKillSwitch {
     }
 
     /**
-     * Whether a VPN of vpnPackage is trusted by the current setting: any VPN while the trusted list
-     * is empty, otherwise only VPNs of listed packages (never a VPN of unknown origin).
+     * Whether a VPN of vpnPackage is trusted by the current setting: only VPNs of listed packages,
+     * never a VPN of unknown origin, and none at all while the list is empty.
      */
     public static boolean isTrustedVpnPackage(@NonNull Context context, @Nullable String vpnPackage) {
         TermuxAppSharedPreferences preferences = TermuxAppSharedPreferences.build(context);
@@ -328,8 +328,8 @@ public final class VpnKillSwitch {
     /** Same as {@link #isTrustedVpnPackage(Context, String)} for a given trusted list. */
     public static boolean isTrustedVpnPackage(@Nullable Set<String> trusted, @Nullable String vpnPackage) {
         if (vpnPackage == null) return false;
-        if (trusted == null || trusted.isEmpty()) return true;
-        return !vpnPackage.isEmpty() && trusted.contains(vpnPackage);
+        if (trusted == null || vpnPackage.isEmpty()) return false;
+        return trusted.contains(vpnPackage);
     }
 
     /**

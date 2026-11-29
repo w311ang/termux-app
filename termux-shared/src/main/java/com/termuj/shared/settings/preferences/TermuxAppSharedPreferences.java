@@ -127,7 +127,7 @@ public class TermuxAppSharedPreferences {
         SharedPreferenceUtils.setBoolean(mSharedPreferences, TERMUX_APP.KEY_KILL_PROCESSES_ON_VPN_DISCONNECT, value, false);
     }
 
-    /** Packages of trusted VPN apps, empty if any VPN app is trusted. */
+    /** Packages of trusted VPN apps; empty means no VPN app is trusted. */
     @NonNull
     public Set<String> getTrustedVpnPackages() {
         Set<String> value = mSharedPreferences.getStringSet(TERMUX_APP.KEY_TRUSTED_VPN_PACKAGES, null);
