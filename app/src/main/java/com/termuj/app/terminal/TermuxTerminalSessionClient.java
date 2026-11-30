@@ -5,6 +5,7 @@ import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Typeface;
 import android.media.AudioAttributes;
@@ -20,7 +21,10 @@ import com.termuj.app.TermuxActivity;
 import com.termuj.shared.terminal.TermuxTerminalSessionClientBase;
 import com.termuj.shared.termux.TermuxConstants;
 import com.termuj.app.TermuxService;
+import com.termuj.app.VpnKillSwitch;
+import com.termuj.app.activities.SettingsActivity;
 import com.termuj.shared.settings.properties.TermuxPropertyConstants;
+import com.termuj.shared.settings.preferences.TermuxAppSharedPreferences;
 import com.termuj.shared.terminal.io.BellHandler;
 import com.termuj.shared.logger.Logger;
 import com.termuj.terminal.TerminalColors;
@@ -332,6 +336,31 @@ public class TermuxTerminalSessionClient extends TermuxTerminalSessionClientBase
         TermuxService service = mActivity.getTermuxService();
         if (service == null) return;
 
+        if (!VpnKillSwitch.isKillSwitchEnabled(mActivity)) {
+            createNewSession(service, isFailSafe, sessionName);
+            return;
+        }
+
+        // Find out which app provides the current VPN, waiting a little if it can't be read right
+        // now (the uid is blocked), then decide.
+        VpnKillSwitch.lookupActiveVpn(mActivity, VpnKillSwitch.VPN_LOOKUP_TIMEOUT_MS, lookup -> {
+            if (mActivity.isFinishing()) return;
+            TermuxService termuxService = mActivity.getTermuxService();
+            if (termuxService == null) return;
+
+            int forcedVpn;
+            if (lookup.status != VpnKillSwitch.VpnLookup.FOUND || !VpnKillSwitch.isTrustedVpnPackage(mActivity, lookup.vpnPackage)) {
+                showVpnRefusedDialog(termuxService, lookup, isFailSafe, sessionName);
+            } else if (termuxService.isTermuxSessionsEmpty()
+                && (forcedVpn = VpnKillSwitch.checkForcedVpnForStartup(mActivity)) != VpnKillSwitch.FORCED_VPN_OK) {
+                showForcedVpnMissingDialog(forcedVpn == VpnKillSwitch.FORCED_VPN_UNREADABLE, isFailSafe, sessionName);
+            } else {
+                createNewSession(termuxService, isFailSafe, sessionName);
+            }
+        });
+    }
+
+    private void createNewSession(TermuxService service, boolean isFailSafe, String sessionName) {
         if (service.getTermuxSessionsSize() >= MAX_SESSIONS) {
             new AlertDialog.Builder(mActivity).setTitle(R.string.title_max_terminals_reached).setMessage(R.string.msg_max_terminals_reached)
                 .setPositiveButton(android.R.string.ok, null).show();
@@ -353,6 +382,78 @@ public class TermuxTerminalSessionClient extends TermuxTerminalSessionClientBase
 
             mActivity.getDrawer().closeDrawers();
         }
+    }
+
+    /**
+     * The VPN kill switch is enabled and there is no trusted VPN (none, an untrusted one, or one
+     * whose app couldn't be read in time), so no shell is started. Let the user retry, open settings
+     * to change the setting, or leave. Without any existing session there is nothing to go back to,
+     * so the dialog can't be dismissed then.
+     */
+    private void showVpnRefusedDialog(TermuxService service, VpnKillSwitch.VpnLookup lookup, boolean isFailSafe, String sessionName) {
+        boolean noSessions = service.isTermuxSessionsEmpty();
+
+        CharSequence title;
+        CharSequence message;
+        if (lookup.status == VpnKillSwitch.VpnLookup.NO_VPN) {
+            title = mActivity.getString(R.string.title_vpn_not_connected);
+            message = mActivity.getString(R.string.msg_vpn_not_connected);
+        } else if (lookup.status == VpnKillSwitch.VpnLookup.UNREADABLE) {
+            title = mActivity.getString(R.string.title_vpn_unreadable);
+            message = mActivity.getString(R.string.msg_vpn_unreadable);
+        } else {
+            // A VPN is up but not from a trusted VPN app: say which app it is, and whether that's
+            // because no VPN app has been trusted yet.
+            TermuxAppSharedPreferences preferences = TermuxAppSharedPreferences.build(mActivity);
+            boolean noneTrusted = preferences == null || preferences.getTrustedVpnPackages().isEmpty();
+            title = mActivity.getString(R.string.title_vpn_untrusted);
+            message = mActivity.getString(noneTrusted ? R.string.msg_vpn_no_trusted_apps : R.string.msg_vpn_untrusted,
+                getAppLabel(lookup.vpnPackage));
+        }
+
+        new AlertDialog.Builder(mActivity)
+            .setTitle(title)
+            .setMessage(message)
+            .setCancelable(!noSessions)
+            .setPositiveButton(R.string.action_vpn_retry, (dialog, which) -> addNewSession(isFailSafe, sessionName))
+            .setNeutralButton(R.string.action_vpn_open_settings, (dialog, which) -> {
+                mActivity.startActivity(new Intent(mActivity, SettingsActivity.class));
+                if (noSessions) mActivity.finishActivityIfNotFinishing();
+            })
+            .setNegativeButton(noSessions ? R.string.action_vpn_exit : android.R.string.cancel, (dialog, which) -> {
+                if (noSessions) mActivity.finishActivityIfNotFinishing();
+            })
+            .show();
+    }
+
+    /** "Label (package)" of a VPN app, or a placeholder if the VPN's app is unknown. */
+    private String getAppLabel(String packageName) {
+        if (packageName == null || packageName.isEmpty())
+            return mActivity.getString(R.string.msg_vpn_unknown_app);
+        try {
+            PackageManager pm = mActivity.getPackageManager();
+            return pm.getApplicationLabel(pm.getApplicationInfo(packageName, 0)) + " (" + packageName + ")";
+        } catch (PackageManager.NameNotFoundException e) {
+            return packageName;
+        }
+    }
+
+    /**
+     * The VPN is connected but the kernel "require VPN" lock isn't enabled for the app, so traffic
+     * could leak in the window between a VPN drop and the kill switch. The user may start anyway.
+     */
+    private void showForcedVpnMissingDialog(boolean unreadable, boolean isFailSafe, String sessionName) {
+        new AlertDialog.Builder(mActivity)
+            .setTitle(unreadable ? R.string.title_forced_vpn_unreadable : R.string.title_forced_vpn_missing)
+            .setMessage(unreadable ? R.string.msg_forced_vpn_unreadable : R.string.msg_forced_vpn_missing)
+            .setCancelable(false)
+            .setPositiveButton(R.string.action_forced_vpn_start_anyway, (dialog, which) -> {
+                VpnKillSwitch.acknowledgeForcedVpnMissing();
+                addNewSession(isFailSafe, sessionName);
+            })
+            .setNeutralButton(R.string.action_vpn_retry, (dialog, which) -> addNewSession(isFailSafe, sessionName))
+            .setNegativeButton(R.string.action_vpn_exit, (dialog, which) -> mActivity.finishActivityIfNotFinishing())
+            .show();
     }
 
     public void setCurrentStoredSession() {

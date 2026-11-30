@@ -14,6 +14,9 @@ import com.termuj.shared.logger.Logger;
 import com.termuj.shared.data.DataUtils;
 import com.termuj.shared.settings.preferences.TermuxPreferenceConstants.TERMUX_APP;
 
+import java.util.HashSet;
+import java.util.Set;
+
 public class TermuxAppSharedPreferences {
 
     private final Context mContext;
@@ -112,6 +115,28 @@ public class TermuxAppSharedPreferences {
 
     public void setSoftKeyboardEnabledOnlyIfNoHardware(boolean value) {
         SharedPreferenceUtils.setBoolean(mSharedPreferences, TERMUX_APP.KEY_SOFT_KEYBOARD_ENABLED_ONLY_IF_NO_HARDWARE, value, false);
+    }
+
+
+
+    public boolean shouldKillProcessesOnVpnDisconnect() {
+        return SharedPreferenceUtils.getBoolean(mSharedPreferences, TERMUX_APP.KEY_KILL_PROCESSES_ON_VPN_DISCONNECT, TERMUX_APP.DEFAULT_VALUE_KILL_PROCESSES_ON_VPN_DISCONNECT);
+    }
+
+    public void setKillProcessesOnVpnDisconnect(boolean value) {
+        SharedPreferenceUtils.setBoolean(mSharedPreferences, TERMUX_APP.KEY_KILL_PROCESSES_ON_VPN_DISCONNECT, value, false);
+    }
+
+    /** Packages of trusted VPN apps; empty means no VPN app is trusted. */
+    @NonNull
+    public Set<String> getTrustedVpnPackages() {
+        Set<String> value = mSharedPreferences.getStringSet(TERMUX_APP.KEY_TRUSTED_VPN_PACKAGES, null);
+        return value == null ? new HashSet<>() : new HashSet<>(value);
+    }
+
+    public void setTrustedVpnPackages(@Nullable Set<String> value) {
+        mSharedPreferences.edit().putStringSet(TERMUX_APP.KEY_TRUSTED_VPN_PACKAGES,
+            value == null ? new HashSet<>() : new HashSet<>(value)).apply();
     }
 
 

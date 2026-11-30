@@ -180,6 +180,80 @@
                     no hardware keyboard is connected.</string>
 
 
+        <!-- Network Category -->
+        <string name="termux_network_header">Network</string>
+
+            <!-- Kill Processes On VPN Disconnect -->
+            <string name="termux_kill_processes_on_vpn_disconnect_title">Kill Processes On VPN Disconnect</string>
+            <string name="termux_kill_processes_on_vpn_disconnect_off">Processes keep running when the VPN
+                disconnects and may connect to the network directly.</string>
+            <string name="termux_kill_processes_on_vpn_disconnect_on">Immediately kill all &TERMUX_APP_NAME;
+                processes when the VPN disconnects, and refuse to start any shell or command while no VPN
+                is connected, to avoid leaking connections outside the VPN. (Default)</string>
+            <string name="title_vpn_kill_switch_triggered">Processes Killed</string>
+            <string name="msg_vpn_kill_switch_triggered">The network changed away from the trusted VPN, so all
+                &TERMUX_APP_NAME; processes were killed.</string>
+            <string name="msg_vpn_kill_switch_blocked_execution">No trusted VPN is connected: refusing to start &TERMUX_APP_NAME; processes</string>
+
+            <!-- Trusted VPN apps -->
+            <string name="termux_trusted_vpn_packages_title">Trusted VPN Apps</string>
+            <string name="termux_trusted_vpn_packages_summary_any">No VPN app is trusted yet, so no shell can
+                start while the kill switch is on. Select the VPN apps to accept.</string>
+            <string name="termux_trusted_vpn_packages_summary_selected">Only a VPN from these apps counts as
+                connected: %1$s</string>
+            <string name="termux_trusted_vpn_packages_not_installed">(not installed)</string>
+            <string name="title_vpn_untrusted">Untrusted VPN</string>
+            <string name="msg_vpn_untrusted">The connected VPN is provided by %1$s, which is not in the trusted
+                VPN apps list, so no shell was started. Connect a trusted VPN and retry, or change the list
+                in Settings.</string>
+            <string name="msg_vpn_unknown_app">an unknown app</string>
+            <string name="msg_vpn_no_trusted_apps">The connected VPN is provided by %1$s, but no VPN app is
+                trusted yet, so no shell was started. Select the VPN apps to accept under Trusted VPN Apps
+                in Settings, or turn the kill switch off.</string>
+            <string name="title_vpn_unreadable">Can\'t Identify VPN</string>
+            <string name="msg_vpn_unreadable">A VPN is connected, but which app provides it can\'t be read
+                right now (&TERMUX_APP_NAME; is currently restricted from the network), so no shell was
+                started. Retry in a moment.</string>
+            <string name="msg_checking_vpn">Checking which app provides the current VPN…</string>
+            <string name="title_trusted_vpn_change_failed">Change Not Saved</string>
+            <string name="msg_trusted_vpn_change_failed">Which app provides the current VPN can\'t be read
+                right now (&TERMUX_APP_NAME; is currently restricted from the network), so the new list
+                can\'t be checked against it. Try again in a moment.</string>
+            <string name="title_vpn_not_connected">VPN Not Connected</string>
+            <string name="msg_vpn_not_connected">\"Kill Processes On VPN Disconnect\" is enabled and no VPN is
+                connected, so no shell was started. Connect the VPN and retry, or turn the setting off.</string>
+            <string name="action_vpn_retry">Retry</string>
+            <string name="action_vpn_open_settings">Settings</string>
+            <string name="action_vpn_exit">Exit</string>
+
+            <!-- Forced VPN ("require VPN" lock) warnings -->
+            <string name="title_forced_vpn_missing">Forced VPN Not Enabled</string>
+            <string name="msg_forced_vpn_missing">The VPN is connected, but the kernel \"require VPN\" lock
+                (per-app setRequireVpnForUids, or Always-on VPN with \"Block connections without VPN\") is not
+                enabled for &TERMUX_APP_NAME;. If the VPN drops, traffic may leak in the short window before
+                all processes are killed.</string>
+            <string name="action_forced_vpn_start_anyway">Start Anyway</string>
+            <string name="title_forced_vpn_removed">Forced VPN Disabled</string>
+            <string name="msg_forced_vpn_removed">The \"require VPN\" lock for &TERMUX_APP_NAME; was removed.
+                If the VPN disconnects, traffic may leak in the short window before all processes are
+                killed.</string>
+            <string name="title_forced_vpn_unreadable">Can\'t Check Forced VPN</string>
+            <string name="msg_forced_vpn_unreadable">The VPN is connected, but whether the kernel \"require
+                VPN\" lock is enabled for &TERMUX_APP_NAME; can\'t be read (the routing rules couldn\'t be read).
+                If it isn\'t, traffic may leak in the short window before all processes are killed when the
+                VPN drops.</string>
+            <string name="msg_forced_vpn_no_longer_readable">Whether the \"require VPN\" lock for
+                &TERMUX_APP_NAME; is still enabled can no longer be read. If it was removed, traffic may leak
+                in the short window before all processes are killed when the VPN disconnects.</string>
+            <string name="msg_vpn_leak_unverified">The network changed and all &TERMUX_APP_NAME; processes were
+                killed, but whether the \"require VPN\" lock was enabled couldn\'t be read, so traffic may
+                have leaked in the window between the change and the kill.</string>
+            <string name="title_vpn_leak_possible">Possible Traffic Leak</string>
+            <string name="msg_vpn_leak_possible">The VPN disconnected and all &TERMUX_APP_NAME; processes were
+                killed, but the \"require VPN\" lock was not enabled, so traffic may have leaked in the window
+                between the VPN going down and the kill.</string>
+
+
         <!-- Terminal View Preferences -->
         <string name="termux_terminal_view_preferences_title">Terminal View</string>
         <string name="termux_terminal_view_preferences_summary">Preferences for terminal view</string>
