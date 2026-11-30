@@ -117,6 +117,7 @@ public final class VpnKillSwitch {
     private static final int WARNING_LEAK_AFTER_DISCONNECT = 1;
     private static final int WARNING_FORCED_VPN_UNREADABLE = 2;
     private static final int WARNING_LEAK_UNVERIFIED = 3;
+    private static final int WARNING_PROCESSES_KILLED = 4;
 
     /** Called on the main thread when TermuxActivity becomes visible ({@code presenter}) or hidden ({@code null}). */
     public static void setWarningPresenter(WarningPresenter presenter) {
@@ -182,6 +183,8 @@ public final class VpnKillSwitch {
             presenter.showVpnWarning(R.string.title_forced_vpn_unreadable, R.string.msg_forced_vpn_no_longer_readable);
         else if (warning == WARNING_LEAK_UNVERIFIED)
             presenter.showVpnWarning(R.string.title_vpn_leak_possible, R.string.msg_vpn_leak_unverified);
+        else if (warning == WARNING_PROCESSES_KILLED)
+            presenter.showVpnWarning(R.string.title_vpn_kill_switch_triggered, R.string.msg_vpn_kill_switch_triggered);
     }
 
     /**
@@ -502,10 +505,11 @@ public final class VpnKillSwitch {
 
         Logger.logInfo(LOG_TAG, reason + ", killed all app processes");
         if (!notify) return;
-        Logger.showToast(mContext, mContext.getString(R.string.msg_vpn_kill_switch_triggered), true);
 
-        // Without the kernel "require VPN" lock, traffic could have left directly in the window
-        // between the change and the kill above.
+        // One dialog per kill, shown in TermuxActivity like the other warnings (kept until the user
+        // comes back if it isn't visible; the app never brings itself to the foreground). Without
+        // the kernel "require VPN" lock, traffic could have left directly in the window between the
+        // change and the kill above, so say that instead of just reporting the kill.
         Boolean forced = ForcedVpnMonitor.queryForced(Process.myUid());
         if (Boolean.FALSE.equals(forced)) {
             Logger.logInfo(LOG_TAG, "Forced VPN was not enabled when the processes were killed");
@@ -513,6 +517,8 @@ public final class VpnKillSwitch {
         } else if (forced == null) {
             Logger.logInfo(LOG_TAG, "Forced VPN state couldn't be read when the processes were killed");
             raiseWarning(WARNING_LEAK_UNVERIFIED);
+        } else {
+            raiseWarning(WARNING_PROCESSES_KILLED);
         }
     }
 
