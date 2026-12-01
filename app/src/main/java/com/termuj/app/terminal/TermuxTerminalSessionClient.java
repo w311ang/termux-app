@@ -123,10 +123,11 @@ public class TermuxTerminalSessionClient extends TermuxTerminalSessionClientBase
     public void onTitleChanged(TerminalSession updatedSession) {
         if (!mActivity.isVisible()) return;
 
-        if (updatedSession != mActivity.getCurrentSession()) {
+        if (updatedSession != mActivity.getCurrentSession()
+            && (mActivity.getPreferences() == null || !mActivity.getPreferences().isSessionTitleChangeToastDisabled())) {
             // Only show toast for other sessions than the current one, since the user
             // probably consciously caused the title change to change in the current session
-            // and don't want an annoying toast for that.
+            // and don't want an annoying toast for that. It can be turned off in settings.
             mActivity.showToast(toToastTitle(updatedSession), true);
         }
 

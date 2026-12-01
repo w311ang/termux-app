@@ -101,6 +101,16 @@ public class TermuxAppSharedPreferences {
 
 
 
+    public boolean isSessionTitleChangeToastDisabled() {
+        return SharedPreferenceUtils.getBoolean(mSharedPreferences, TERMUX_APP.KEY_SESSION_TITLE_CHANGE_TOAST_DISABLED, TERMUX_APP.DEFAULT_VALUE_SESSION_TITLE_CHANGE_TOAST_DISABLED);
+    }
+
+    public void setSessionTitleChangeToastDisabled(boolean value) {
+        SharedPreferenceUtils.setBoolean(mSharedPreferences, TERMUX_APP.KEY_SESSION_TITLE_CHANGE_TOAST_DISABLED, value, false);
+    }
+
+
+
     public boolean isSoftKeyboardEnabled() {
         return SharedPreferenceUtils.getBoolean(mSharedPreferences, TERMUX_APP.KEY_SOFT_KEYBOARD_ENABLED, TERMUX_APP.DEFAULT_VALUE_KEY_SOFT_KEYBOARD_ENABLED);
     }
