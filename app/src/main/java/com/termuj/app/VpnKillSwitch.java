@@ -84,6 +84,7 @@ public final class VpnKillSwitch {
         }
 
         final Context appContext = context.getApplicationContext();
+        sAppContext = appContext;
         isKillSwitchEnabled(appContext); // load the cached setting before any network callback
         ForcedVpnMonitor.start(Process.myUid(), forced -> onForcedVpnStateChanged(appContext, forced));
     }
@@ -100,8 +101,12 @@ public final class VpnKillSwitch {
 
     /** Shows a warning dialog. Implemented by the visible TermuxActivity. */
     public interface WarningPresenter {
-        void showVpnWarning(int titleResId, int messageResId);
+        /** {@code retry}, if not null, is run when the user presses Retry (the dialog is dismissed). */
+        void showVpnWarning(int titleResId, int messageResId, Runnable retry);
     }
+
+    /** Application context, set by {@link #start(Context)}. */
+    private static volatile Context sAppContext;
 
     private static final Handler sMainHandler = new Handler(Looper.getMainLooper());
 
@@ -176,15 +181,37 @@ public final class VpnKillSwitch {
 
     private static void showWarning(WarningPresenter presenter, int warning) {
         if (warning == WARNING_FORCED_VPN_REMOVED)
-            presenter.showVpnWarning(R.string.title_forced_vpn_removed, R.string.msg_forced_vpn_removed);
+            presenter.showVpnWarning(R.string.title_forced_vpn_removed, R.string.msg_forced_vpn_removed,
+                VpnKillSwitch::recheckForcedVpn);
         else if (warning == WARNING_LEAK_AFTER_DISCONNECT)
-            presenter.showVpnWarning(R.string.title_vpn_leak_possible, R.string.msg_vpn_leak_possible);
+            presenter.showVpnWarning(R.string.title_vpn_leak_possible, R.string.msg_vpn_leak_possible, null);
         else if (warning == WARNING_FORCED_VPN_UNREADABLE)
-            presenter.showVpnWarning(R.string.title_forced_vpn_unreadable, R.string.msg_forced_vpn_no_longer_readable);
+            presenter.showVpnWarning(R.string.title_forced_vpn_unreadable, R.string.msg_forced_vpn_no_longer_readable,
+                VpnKillSwitch::recheckForcedVpn);
         else if (warning == WARNING_LEAK_UNVERIFIED)
-            presenter.showVpnWarning(R.string.title_vpn_leak_possible, R.string.msg_vpn_leak_unverified);
+            presenter.showVpnWarning(R.string.title_vpn_leak_possible, R.string.msg_vpn_leak_unverified, null);
         else if (warning == WARNING_PROCESSES_KILLED)
-            presenter.showVpnWarning(R.string.title_vpn_kill_switch_triggered, R.string.msg_vpn_kill_switch_triggered);
+            presenter.showVpnWarning(R.string.title_vpn_kill_switch_triggered, R.string.msg_vpn_kill_switch_triggered, null);
+    }
+
+    /**
+     * Retry from a forced VPN warning: read the lock again (off the main thread, it does netlink
+     * I/O). If it is back, say so; otherwise show the matching warning again.
+     */
+    private static void recheckForcedVpn() {
+        Thread thread = new Thread(() -> {
+            Boolean forced = ForcedVpnMonitor.queryForced(Process.myUid());
+            Logger.logInfo(LOG_TAG, "Forced VPN re-checked on user retry: " + forced);
+            if (Boolean.TRUE.equals(forced)) {
+                Context context = sAppContext;
+                if (context != null)
+                    Logger.showToast(context, context.getString(R.string.msg_forced_vpn_restored), true);
+            } else {
+                raiseWarning(forced == null ? WARNING_FORCED_VPN_UNREADABLE : WARNING_FORCED_VPN_REMOVED);
+            }
+        }, "ForcedVpnRecheck");
+        thread.setDaemon(true);
+        thread.start();
     }
 
     /**

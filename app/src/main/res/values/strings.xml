@@ -233,6 +233,7 @@
                 enabled for &TERMUX_APP_NAME;. If the VPN drops, traffic may leak in the short window before
                 all processes are killed.</string>
             <string name="action_forced_vpn_start_anyway">Start Anyway</string>
+            <string name="msg_forced_vpn_restored">Forced VPN is enabled again</string>
             <string name="title_forced_vpn_removed">Forced VPN Disabled</string>
             <string name="msg_forced_vpn_removed">The \"require VPN\" lock for &TERMUX_APP_NAME; was removed.
                 If the VPN disconnects, traffic may leak in the short window before all processes are

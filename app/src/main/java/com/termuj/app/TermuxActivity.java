@@ -277,13 +277,15 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
         VpnKillSwitch.setWarningPresenter(this::showVpnWarning);
     }
 
-    private void showVpnWarning(int titleResId, int messageResId) {
+    private void showVpnWarning(int titleResId, int messageResId, Runnable retry) {
         if (isFinishing()) return;
-        new AlertDialog.Builder(this)
+        AlertDialog.Builder builder = new AlertDialog.Builder(this)
             .setTitle(titleResId)
             .setMessage(messageResId)
-            .setPositiveButton(android.R.string.ok, null)
-            .show();
+            .setPositiveButton(android.R.string.ok, null);
+        if (retry != null)
+            builder.setNeutralButton(R.string.action_vpn_retry, (dialog, which) -> retry.run());
+        builder.show();
     }
 
     @Override
