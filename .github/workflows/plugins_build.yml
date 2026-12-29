@@ -6,6 +6,7 @@ on:
       - termuj
     paths:
       - termuj/rename-to-termuj.py
+      - termuj/variant.py
       - termuj/debpkg.py
       - termuj/build-python-termuxgui-deb.py
       - .github/workflows/plugins_build.yml
@@ -14,6 +15,7 @@ on:
       - termuj
     paths:
       - termuj/rename-to-termuj.py
+      - termuj/variant.py
       - termuj/debpkg.py
       - termuj/build-python-termuxgui-deb.py
       - .github/workflows/plugins_build.yml
@@ -21,6 +23,12 @@ on:
     types:
       - published
   workflow_dispatch:
+    inputs:
+      package_suffix:
+        description: "Final package letter (a-z except x)"
+        default: "j"
+        required: true
+        type: string
 
 env:
   # Latest official release tags of the Termux plugin apps, as "<name>:<tag or commit>" of github.com/termux/termux-<name>.
@@ -37,6 +45,19 @@ jobs:
     steps:
       - name: Clone repository
         uses: actions/checkout@v4
+
+      - name: Prepare package variant
+        env:
+          SUFFIX: ${{ inputs.package_suffix || 'j' }}
+        run: |
+          root="$(python3 termuj/variant.py "$SUFFIX")"
+          echo "VARIANT_ROOT=$root" >> "$GITHUB_ENV"
+          echo "APP_ID=termu$SUFFIX" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 11
 
       - name: Build termux-shared libraries used by the plugins
         id: libraries
@@ -64,16 +85,16 @@ jobs:
             echo "Building termux-app $commit libraries"
             git clone -q --filter=blob:none --no-checkout https://github.com/termux/termux-app.git "termux-app-$commit"
             git -C "termux-app-$commit" checkout -q "$commit"
-            python3 termuj/rename-to-termuj.py "termux-app-$commit"
+            python3 "$VARIANT_ROOT/termuj/rename-to-termuj.py" "termux-app-$commit"
             # Publish with the coordinates the renamed plugins depend on: com.termuj.termux-app:<library>:<commit>
-            sed -i -E -e "s/^(\s*groupId = )'com\.termuj'/\1'com.termuj.termux-app'/" -e "s/^(\s*version = )'[^']*'/\1'$commit'/" \
+            sed -i -E -e "s/^(\s*groupId = )'com\.$APP_ID'/\1'com.$APP_ID.termux-app'/" -e "s/^(\s*version = )'[^']*'/\1'$commit'/" \
               "termux-app-$commit"/{termux-shared,terminal-view,terminal-emulator}/build.gradle
             (cd "termux-app-$commit" && ./gradlew :terminal-emulator:publishReleasePublicationToMavenLocal \
               :terminal-view:publishReleasePublicationToMavenLocal :termux-shared:publishReleasePublicationToMavenLocal)
           done
 
           mkdir -p libraries
-          [ -d ~/.m2/repository/com/termuj ] && cp -r ~/.m2/repository/com/termuj libraries/
+          [ -d ~/.m2/repository/com/$APP_ID ] && cp -r ~/.m2/repository/com/$APP_ID libraries/
           find libraries -name '*.pom'
 
       - name: Upload libraries
@@ -93,6 +114,14 @@ jobs:
       - name: Clone repository
         uses: actions/checkout@v4
 
+      - name: Prepare package variant
+        env:
+          SUFFIX: ${{ inputs.package_suffix || 'j' }}
+        run: |
+          root="$(python3 termuj/variant.py "$SUFFIX")"
+          echo "VARIANT_ROOT=$root" >> "$GITHUB_ENV"
+          echo "APP_ID=termu$SUFFIX" >> "$GITHUB_ENV"
+
       - name: Download libraries
         uses: actions/download-artifact@v4
         continue-on-error: true
@@ -100,19 +129,24 @@ jobs:
           name: termux-libraries
           path: libraries
 
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
       - name: Build termuj-${{ matrix.name }}-app
         shell: bash
         run: |
           set -euo pipefail
 
           mkdir -p ~/.m2/repository/com
-          [ -d libraries/termuj ] && cp -r libraries/termuj ~/.m2/repository/com/
+          [ -d libraries/$APP_ID ] && cp -r libraries/$APP_ID ~/.m2/repository/com/
 
           git init -q plugin
           git -C plugin fetch -q --depth 1 "https://github.com/termux/termux-${{ matrix.name }}.git" "${{ matrix.tag }}"
           git -C plugin checkout -q FETCH_HEAD
           [ -f plugin/.gitmodules ] && git -C plugin submodule update -q --init --recursive --jobs 8 --depth 1
-          python3 termuj/rename-to-termuj.py plugin
+          python3 "$VARIANT_ROOT/termuj/rename-to-termuj.py" plugin
           sed -i -E 's|^(\s*)//\s*mavenLocal\(\)|\1mavenLocal()|' plugin/build.gradle
 
           # Termux:GUI requests CMake 3.10.2, which is neither on the runner nor installed by Gradle.
@@ -140,7 +174,7 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: termuj-${{ matrix.name }}-app_${{ matrix.tag }}
+          name: ${{ env.APP_ID }}-${{ matrix.name }}-app_${{ matrix.tag }}
           path: |
             ${{ env.APK_DIR_PATH }}/*.apk
             ${{ env.APK_DIR_PATH }}/checksums-sha256.txt
@@ -150,6 +184,14 @@ jobs:
     steps:
       - name: Clone repository
         uses: actions/checkout@v4
+
+      - name: Prepare package variant
+        env:
+          SUFFIX: ${{ inputs.package_suffix || 'j' }}
+        run: |
+          root="$(python3 termuj/variant.py "$SUFFIX")"
+          echo "VARIANT_ROOT=$root" >> "$GITHUB_ENV"
+          echo "APP_ID=termu$SUFFIX" >> "$GITHUB_ENV"
 
       - name: Build python-termuxgui package
         shell: bash
@@ -164,7 +206,7 @@ jobs:
           echo "Python version of the Termux repository: $PYTHON_VERSION"
 
           DEB_DIR_PATH="python-termuxgui"
-          DEB_PATH="$(python3 termuj/build-python-termuxgui-deb.py termuxgui "$PYTHON_VERSION" "$DEB_DIR_PATH")"
+          DEB_PATH="$(python3 "$VARIANT_ROOT/termuj/build-python-termuxgui-deb.py" termuxgui "$PYTHON_VERSION" "$DEB_DIR_PATH")"
           (cd "$DEB_DIR_PATH" && sha256sum *.deb > checksums-sha256.txt && cat checksums-sha256.txt)
           echo "DEB_DIR_PATH=$DEB_DIR_PATH" >> "$GITHUB_ENV"
           echo "DEB_NAME=$(basename "$DEB_PATH" .deb)" >> "$GITHUB_ENV"
