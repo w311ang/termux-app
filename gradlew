@@ -40,6 +40,12 @@ cd "`dirname \"$PRG\"`/" >/dev/null
 APP_HOME="`pwd -P`"
 cd "$SAVED" >/dev/null
 
+for arg in "$@"; do
+    case "$arg" in
+        -PpackageSuffix=*) exec python3 "$APP_HOME/termuj/variant.py" "$@" ;;
+    esac
+done
+
 APP_NAME="Gradle"
 APP_BASE_NAME=`basename "$0"`
 

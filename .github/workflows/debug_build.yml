@@ -8,6 +8,12 @@ on:
     branches:
       - termuj
   workflow_dispatch:
+    inputs:
+      package_suffix:
+        description: "Final package letter (a-z except x)"
+        default: "j"
+        required: true
+        type: string
 
 jobs:
   build:
@@ -23,7 +29,16 @@ jobs:
           distribution: temurin
           java-version: 11
 
+      - name: Prepare package variant
+        env:
+          SUFFIX: ${{ inputs.package_suffix || 'j' }}
+        run: |
+          root="$(python3 termuj/variant.py "$SUFFIX")"
+          echo "VARIANT_ROOT=$root" >> "$GITHUB_ENV"
+          echo "APP_ID=termu$SUFFIX" >> "$GITHUB_ENV"
+
       - name: Build APKs
+        working-directory: ${{ env.VARIANT_ROOT }}
         shell: bash {0}
         run: |
           exit_on_error() { echo "$1"; exit 1; }
@@ -37,9 +52,9 @@ jobs:
            exit_on_error "The versionName '${RELEASE_VERSION_NAME/v/}' is not a valid version as per semantic version '2.0.0' spec in the format 'major.minor.patch(-prerelease)(+buildmetadata)'. https://semver.org/spec/v2.0.0.html."
           fi
 
-          APK_DIR_PATH="./app/build/outputs/apk/debug"
+          APK_DIR_PATH="$PWD/app/build/outputs/apk/debug"
           APK_VERSION_TAG="$RELEASE_VERSION_NAME-github-debug" # Note the "-", GITHUB_SHA will already have "+" before it
-          APK_BASENAME_PREFIX="termuj-app_$APK_VERSION_TAG"
+          APK_BASENAME_PREFIX="$APP_ID-app_$APK_VERSION_TAG"
 
           # Used by attachment steps later
           echo "APK_DIR_PATH=$APK_DIR_PATH" >> $GITHUB_ENV

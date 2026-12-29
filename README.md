@@ -250,6 +250,8 @@ The `versionName` in `build.gradle` files of Termux and its plugin apps must fol
 
 ## Forking
 
+For custom package names see [Package variants](termuj/VARIANTS.md).
+
 - This fork (`termuj` branch) is named `Termuj` and uses the package name `com.termuj` (app classes in `com.termuj`, `termux-shared` in `com.termuj.shared`, `terminal-emulator` in `com.termuj.terminal`, `terminal-view` in `com.termuj.view`). Instead of recompiling the bootstrap and packages, it uses the same-length hexpatching approach of [termux/termux-app#2734 (comment)](https://github.com/termux/termux-app/issues/2734#issuecomment-1747413134):
     - At build time, [`termuj/hexpatch-bootstrap.py`](termuj/hexpatch-bootstrap.py) replaces every `com.termux` with `com.termuj` in the official bootstrap zips, including inside compressed archives (zip/apk/jar, gzip, xz, bzip2) with checksums fixed up, recomputes dpkg `md5sums`, adds the files of [`termuj/bootstrap-overlay`](termuj/bootstrap-overlay) and preinstalls the `termuj-hexpatch` package.
     - The `termuj-hexpatch` package (source in [`termuj/hexpatch`](termuj/hexpatch), version in its `control` file, built by [`termuj/build-hexpatch-deb.py`](termuj/build-hexpatch-deb.py)) is attached to builds and releases. It contains [`termuj-hexpatch-deb`](termuj/hexpatch/files/bin/termuj-hexpatch-deb), which `apt`/`pkg` runs through the `DPkg::Pre-Install-Pkgs` hook to hexpatch every official `.deb` before `dpkg` unpacks it, and the dexed [`TermujHexpatch`](termuj/hexpatch/TermujHexpatch.java) helper it runs with `app_process`. `.deb` files installed directly with `dpkg -i` must be patched first with `termuj-hexpatch-deb <file.deb>`.
