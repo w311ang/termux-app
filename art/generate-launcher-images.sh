@@ -13,7 +13,7 @@ for DENSITY in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
 	mkdir -p $FOLDER
 
 	for FILE in ic_launcher ic_launcher_round; do
-		PNG=$FOLDER/$FILE.png
+		PNG=$FOLDER/${FILE}_base.png
 		rsvg-convert -w $SIZE -h $SIZE $FILE.svg > $PNG
 		zopflipng -y $PNG $PNG
 	done

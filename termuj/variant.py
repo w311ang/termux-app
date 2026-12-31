@@ -1,4 +1,5 @@
 """Stage a package variant from tracked working files, or run the POSIX wrapper."""
+import json
 import os
 from pathlib import Path
 import re
@@ -42,6 +43,14 @@ def stage(suffix):
                 data = data.replace(b'"termuj"', b'"' + name.encode() + b'"')
         out.write_bytes(data)
         shutil.copymode(src, out)
+    # The checked-in J also works for unmodified Gradle and Android Studio builds.
+    letters = json.loads((ROOT / "termuj/launcher-letters.json").read_text())
+    icon = dest / "app/src/main/res/values/launcher_letter.xml"
+    xml = icon.read_text()
+    if xml.count(letters["J"]) != 1:
+        raise ValueError("Default launcher path does not match J")
+    icon.write_text(xml.replace(letters["J"], letters[suffix.upper()]))
+
     if (ROOT / "local.properties").is_file():
         shutil.copy(ROOT / "local.properties", dest)
     return dest

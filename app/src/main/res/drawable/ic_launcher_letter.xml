@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Legacy PNGs show the central 67 units of the adaptive foreground. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="67"
+    android:viewportHeight="67">
+    <group android:translateX="-20.5" android:translateY="-20.5">
+        <path
+            android:fillColor="@color/launcher_letter"
+            android:pathData="@string/launcher_letter_path" />
+    </group>
+</vector>

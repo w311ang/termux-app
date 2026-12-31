@@ -7,6 +7,10 @@ on:
     paths:
       - termuj/rename-to-termuj.py
       - termuj/variant.py
+      - termuj/plugin-icons.py
+      - termuj/launcher-letters.json
+      - app/src/main/res/values/launcher_letter.xml
+      - app/src/main/res/drawable/ic_launcher_letter.xml
       - termuj/debpkg.py
       - termuj/build-python-termuxgui-deb.py
       - .github/workflows/plugins_build.yml
@@ -16,6 +20,10 @@ on:
     paths:
       - termuj/rename-to-termuj.py
       - termuj/variant.py
+      - termuj/plugin-icons.py
+      - termuj/launcher-letters.json
+      - app/src/main/res/values/launcher_letter.xml
+      - app/src/main/res/drawable/ic_launcher_letter.xml
       - termuj/debpkg.py
       - termuj/build-python-termuxgui-deb.py
       - .github/workflows/plugins_build.yml
@@ -147,6 +155,7 @@ jobs:
           git -C plugin checkout -q FETCH_HEAD
           [ -f plugin/.gitmodules ] && git -C plugin submodule update -q --init --recursive --jobs 8 --depth 1
           python3 "$VARIANT_ROOT/termuj/rename-to-termuj.py" plugin
+          python3 "$VARIANT_ROOT/termuj/plugin-icons.py" plugin "${{ matrix.name }}"
           sed -i -E 's|^(\s*)//\s*mavenLocal\(\)|\1mavenLocal()|' plugin/build.gradle
 
           # Termux:GUI requests CMake 3.10.2, which is neither on the runner nor installed by Gradle.

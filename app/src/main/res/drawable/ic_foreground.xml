@@ -25,4 +25,7 @@
                           "
         />
 
+    <path
+        android:fillColor="@color/launcher_letter"
+        android:pathData="@string/launcher_letter_path" />
 </vector>

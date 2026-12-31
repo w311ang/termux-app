@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="launcher_letter">#65F5BD</color>
+    <string name="launcher_letter_path" translatable="false">M70.33 46V57.34Q70.33 58.39 69.96 59.26Q69.59 60.13 68.9 60.74Q68.21 61.35 67.24 61.67Q66.27 62 65.08 62Q62.67 62 61.35 60.79Q60.03 59.59 59.67 57.63L62.87 56.97Q63.05 57.99 63.56 58.62Q64.06 59.25 65.08 59.25Q65.94 59.25 66.42 58.7Q66.9 58.15 66.9 57V48.77H61.72V46Z</string>
+</resources>
